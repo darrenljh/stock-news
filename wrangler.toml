@@ -1,0 +1,30 @@
+name = "stock-news"
+main = "src/worker.js"
+compatibility_date = "2025-06-01"
+
+# Serve src/app.html as text inside the Worker
+[[rules]]
+type = "Text"
+globs = ["**/*.html"]
+fallthrough = true
+
+# Where your watchlist and stock analyses are stored.
+# Create it with:  npx wrangler kv namespace create PULSE
+# then paste the id it prints below.
+[[kv_namespaces]]
+binding = "PULSE"
+id = "PASTE_YOUR_KV_ID_HERE"
+
+# Refresh schedule: every 5 minutes, the stalest stocks are re-fetched.
+[triggers]
+crons = ["*/5 * * * *"]
+
+[vars]
+# How many stocks to refresh per scheduled run (1-5).
+# Keep 1 on Cloudflare's free plan; 3-5 on the paid Workers plan.
+BATCH = "1"
+
+# Secrets (set these with `npx wrangler secret put NAME`, never in this file):
+#   FINNHUB_KEY      your free key from finnhub.io
+#   SEC_USER_AGENT   e.g. "StockNews your@email.com"  (the SEC requires a contact email)
+#   APP_PASSCODE     any passcode, so only you can use your board
