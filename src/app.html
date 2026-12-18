@@ -152,6 +152,8 @@ footer{padding:14px max(16px,3vw) calc(36px + env(safe-area-inset-bottom));color
   <p><b>Who labels each story:</b> an AI model on your Cloudflare server reads the headline and summary and judges tone, importance (1 to 5) and whether it's really about this company. When its free daily allowance runs out, FinBERT (a model trained on financial news) labels tone instead, and finance word lists are the last resort. Each story says which one labelled it. Tap a story and mark Good / Neutral / Bad to correct it; your label sticks.</p>
   <p><b>Size:</b> Big = AI importance 4–5 (or for FinBERT and word lists: names the company plus earnings, guidance, deals, lawsuits and similar). Stories covered by 3+ outlets go up a size; listicles ("3 stocks to buy") and passing mentions go down.</p>
   <p>The <b>score</b> (−100 to +100) is the size-weighted average tone; older stories count less (halving every 3 days on 7D, slower on longer ranges).</p>
+  <p><b>Our model</b> reads every story sentence by sentence (full text for SEC press releases and newswire releases) and gives a score from −100 to +100. <span id="minfo"></span></p>
+  <p><a href="#" id="exp" style="color:var(--ink);font-weight:700">Download your labels</a> (training data for the model).</p>
   <button class="ic" id="hpx">Got it</button>
  </div>
 </div>
@@ -372,7 +374,7 @@ async function api(path,opt={}){
  if(r.status===401){$('#pw').hidden=false;$('#pwi').focus();throw new Error('Passcode needed')}
  const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||('Server error '+r.status));return j}
 async function loadBoard(){if(S.loading)return;S.loading=true;$('#syncI').classList.add('spin');
- try{const b=await api('/api/board');S.watch=b.watch;S.stocks={};b.stocks.forEach(s=>S.stocks[s.t]=s);banner('');render();if(S.open)renderWS()}
+ try{const b=await api('/api/board');S.model=b.model;S.watch=b.watch;S.stocks={};b.stocks.forEach(s=>S.stocks[s.t]=s);banner('');render();if(S.open)renderWS()}
  catch(e){if(e.message!=='Passcode needed')banner('Could not reach your Stock News server: '+e.message)}
  finally{S.loading=false;$('#syncI').classList.remove('spin')}}
 function banner(m){const b=$('#banner');b.textContent=m;b.hidden=!m}
@@ -439,10 +441,10 @@ function renderWS(){const t=S.open;if(!t)return;const s=stOf(t),status=s?.status
  <div class="tabs" role="tablist">${tabs.map(([k,l])=>`<button role="tab" data-tab="${k}" aria-selected="${S.tab===k}">${l}</button>`).join('')}</div>
  <div class="wg">${({items:itemsV,filings:filV,insiders:insV,earnings:epsV,sources:srcV})[S.tab](s)}</div>
  <div class="wg"><div class="c foot"><span>Updated ${ago(s.updated)}${s.errors?.length?` · <span class="err">${esc(s.errors[0])}</span>`:''}</span><span style="display:flex;gap:8px"><button class="wb" data-refresh="${esc(t)}">${S.busy[t]?'Updating…':'Refresh'}</button><button class="wb" data-remove="${esc(t)}">Remove</button></span></div></div>`}
-const SRC={ai:'AI',finbert:'FinBERT',words:'Words',you:'You'};
+const SRC={ai:'AI',finbert:'FinBERT',words:'word lists',you:'you',model:'our model'};
 const TYPE={earnings:'Earnings',guidance:'Guidance',analyst:'Analyst',legal:'Legal',regulation:'Regulation',deal:'Deal',product:'Product',management:'Management',macro:'Macro',opinion:'Opinion'};
-const row=z=>`<details class="${TS[z.tone]||'stable'}"><summary><span><span class="kd">${KIND[z.kind]||'News'}</span>${z.type&&TYPE[z.type]?`<span class="kd">${TYPE[z.type]}</span>`:''}${esc(z.title)}<span class="src">${esc(z.source||'')}${z.also?.length?' + '+z.also.length+' more':''}${z.src?` · tone by ${SRC[z.src]||esc(z.src)}`:''}</span></span><small>${z.impact==='high'?'Big':z.impact==='medium'?'Medium':'Minor'} · ${fdate(z.date)}</small></summary><div class="bd">${esc(z.why||'')} ${url(z.url)?lnk(z.url,'Open source'):''}${z.also?.length?`<br>Also covered by ${esc(z.also.join(', '))}.`:''}${z.kind==='news'&&url(z.url)?`<div class="fb"><span>Tone right?</span>${['positive','neutral','negative'].map(o=>`<button data-fb="${o}" data-url="${esc(z.url)}" aria-pressed="${z.tone===o}">${o==='positive'?'Good':o==='negative'?'Bad':'Neutral'}</button>`).join('')}</div>`:''}</div></details>`;
-const labV=l=>{if(!l)return'';const p=[['new by AI',l.ai],['new by FinBERT',l.finbert],['by word lists',l.words],['already labelled',l.cached],['by you',l.you]].filter(x=>x[1]);return p.length?`<p class="px" style="font-size:12.5px">Stories labelled: ${p.map(x=>x[1]+' '+x[0]).join(' · ')}</p>`:''};
+const row=z=>`<details class="${TS[z.tone]||'stable'}"><summary><span><span class="kd">${KIND[z.kind]||'News'}</span>${z.type&&TYPE[z.type]?`<span class="kd">${TYPE[z.type]}</span>`:''}${esc(z.title)}<span class="src">${esc(z.source||'')}${z.also?.length?' + '+z.also.length+' more':''}${z.src?` · tone by ${SRC[z.src]||esc(z.src)}`:''}${z.full?' · full text read':''}${typeof z.mscore==='number'?` · model score ${z.mscore>0?'+':''}${z.mscore}`:''}</span></span><small>${z.impact==='high'?'Big':z.impact==='medium'?'Medium':'Minor'} · ${fdate(z.date)}</small></summary><div class="bd">${esc(z.why||'')} ${url(z.url)?lnk(z.url,'Open source'):''}${z.also?.length?`<br>Also covered by ${esc(z.also.join(', '))}.`:''}${z.kind==='news'&&url(z.url)?`<div class="fb"><span>Tone right?</span>${['positive','neutral','negative'].map(o=>`<button data-fb="${o}" data-url="${esc(z.url)}" aria-pressed="${z.tone===o}">${o==='positive'?'Good':o==='negative'?'Bad':'Neutral'}</button>`).join('')}</div>`:''}</div></details>`;
+const labV=l=>{if(!l)return'';const p=[['new by AI',l.ai],['new by FinBERT',l.finbert],['new by our model',l.model],['by word lists',l.words],['already labelled',l.cached],['by you',l.you]].filter(x=>x[1]);return p.length?`<p class="px" style="font-size:12.5px">Stories labelled: ${p.map(x=>x[1]+' '+x[0]).join(' · ')}</p>`:''};
 function rangeV(t){const k=t+':'+S.range,r=S.rng[k],lab={30:'1 month',90:'3 months',365:'1 year'}[S.range];
  if(!r){if(S.rngErr[k])return`<div class="wg"><div class="c"><p class="err">${esc(S.rngErr[k])}</p><button class="wb" data-range="${S.range}">Try again</button></div></div>`;return`<div class="wg"><div class="c"><p class="wait">Reading ${lab} of news and filings…</p><div class="shim"></div><div class="shim" style="width:70%"></div></div></div>`}
  const b=r.buckets||[],W=360,H=120,bw=W/Math.max(1,b.length);
@@ -481,7 +483,8 @@ $('#q').addEventListener('input',search);
 $('#q').addEventListener('keydown',e=>{if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();if(!last.length)return;hi=(hi+(e.key==='ArrowDown'?1:-1)+last.length)%last.length;document.querySelectorAll('#res .ri').forEach((el,k)=>el.classList.toggle('hi',k===hi))}});
 $('#qf').addEventListener('submit',e=>{e.preventDefault();const raw=$('#q').value.trim();if(last[hi])pick(last[hi].t,last[hi].n);else if(/^[A-Za-z.\-]{1,6}$/.test(raw))pick(raw,'')});
 $('#addTop').addEventListener('click',openAdd);$('#qx').addEventListener('click',closeAdd);
-$('#help').addEventListener('click',()=>{$('#hp').hidden=false;$('#hpx').focus()});$('#hpx').addEventListener('click',()=>$('#hp').hidden=true);
+$('#help').addEventListener('click',()=>{$('#hp').hidden=false;$('#hpx').focus();const m=S.model;$('#minfo').textContent=m&&m.metrics&&m.metrics.phrasebank_test?`Current model: macro-F1 ${m.metrics.phrasebank_test.macro_f1}, negative recall ${m.metrics.phrasebank_test.negative_recall} on held-out test sentences${m.metrics.your_corrections?`; macro-F1 ${m.metrics.your_corrections.macro_f1} on headlines you corrected`:''}.`:'No model trained yet, so word lists are used instead.'});
+$('#exp').addEventListener('click',async e=>{e.preventDefault();try{const r=await fetch('/api/export',{headers:{'x-pulse-key':KEY}});const t=await r.text();await navigator.clipboard.writeText(t);toast('Labels copied to clipboard ('+JSON.parse(t).rows.length+' rows)')}catch(x){toast('Could not copy: '+x.message)}});$('#hpx').addEventListener('click',()=>$('#hp').hidden=true);
 $('#hp').addEventListener('click',e=>{if(e.target.id==='hp')$('#hp').hidden=true});
 $('#pwf').addEventListener('submit',e=>{e.preventDefault();KEY=$('#pwi').value;try{localStorage.setItem('pulse.key',KEY)}catch(x){}$('#pw').hidden=true;loadBoard()});
 $('#close').addEventListener('click',closeT);$('#sync').addEventListener('click',loadBoard);

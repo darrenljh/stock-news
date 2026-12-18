@@ -1,10 +1,16 @@
 // Labels news items with tone and importance, cheapest-accurate first:
 //   A. Cloudflare Workers AI (an LLM reads each headline + summary) while the daily free allocation lasts
 //   B. FinBERT on Hugging Face (a model trained on financial sentiment), when A is used up or fails
-//   C. Finance word lists, if both are unavailable
+//   C. Our own sentence model (TF-IDF + logistic regression, trained in model/train.py), run in the Worker
+//   D. Finance word lists, only if no model file has been trained yet
 // Labels are cached per stock (one KV key), so each headline is only ever labelled once.
 
-import { toneOf, impactOf, impFromScore } from './lib.js';
+import { toneOf, impactOf, impFromScore, shortName } from './lib.js';
+import MODEL from './model.json';
+import { scoreArticle } from './sentiment.js';
+
+const hasModel = () => !!(MODEL && MODEL.vocab && MODEL.coef);
+export const modelInfo = () => (hasModel() ? { metrics: MODEL.metrics, trained_on: MODEL.trained_on } : null);
 
 const AI_MODELS = ['@cf/meta/llama-3.1-8b-instruct-fast', '@cf/meta/llama-3.1-8b-instruct', '@cf/zai-org/glm-4.7-flash', '@cf/meta/llama-3.2-3b-instruct'];
 const HF_URL = 'https://router.huggingface.co/hf-inference/models/ProsusAI/finbert';
@@ -13,7 +19,42 @@ const TONES = ['positive', 'negative', 'neutral', 'mixed'];
 let goodModel = null; // remembered per Worker instance
 
 const today = () => new Date().toISOString().slice(0, 10);
-const text = (it) => (it.title + (it.summary ? ' — ' + it.summary : '')).replace(/\s+/g, ' ').slice(0, 300);
+const text = (it) => (it.title + (it.body ? ' — ' + it.body.slice(0, 700) : it.summary ? ' — ' + it.summary : '')).replace(/\s+/g, ' ').slice(0, it.body ? 900 : 300);
+const sampleText = (it) => (it.title + (it.summary ? ' — ' + it.summary : '')).replace(/\s+/g, ' ').slice(0, 220);
+
+/* ---------- full text, only from public sources ---------- */
+const WIRES = /globe ?newswire|pr ?newswire|business ?wire|accesswire|newsfile/i;
+async function pageText(url, ua) {
+  const r = await fetch(url, { headers: { 'User-Agent': ua || 'StockNews/1.0', Accept: 'text/html' }, redirect: 'follow', cf: { cacheTtl: 86400 } });
+  if (!r.ok || !/html|text/.test(r.headers.get('content-type') || '')) return '';
+  if (typeof HTMLRewriter !== 'undefined') {
+    let out = '', buf = '';
+    await new HTMLRewriter().on('p, li, td', { text(t) { if (out.length < 15000) { buf += t.text; if (t.lastInTextNode) { out += buf + ' '; buf = ''; } } } }).transform(r).text();
+    return out.replace(/&nbsp;|&#160;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
+  }
+  const html = (await r.text()).slice(0, 400000);
+  return html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&nbsp;|&#160;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim().slice(0, 15000);
+}
+// SEC 8-K: read the attached press release (EX-99.x) from the filing folder.
+async function secExhibit(env, url) {
+  const dir = url.slice(0, url.lastIndexOf('/'));
+  const r = await fetch(dir + '/index.json', { headers: { 'User-Agent': env.SEC_USER_AGENT } });
+  if (!r.ok) return '';
+  const j = await r.json();
+  const f = (j?.directory?.item || []).map((x) => x.name).find((n) => /(ex-?99|exhibit-?99|ex99)[^/]*\.htm/i.test(n));
+  return f ? pageText(dir + '/' + f, env.SEC_USER_AGENT) : '';
+}
+async function addFullText(env, items, budget = 4) {
+  let n = 0;
+  for (const it of items) {
+    if (n >= budget || it.body) continue;
+    const wire = it.kind === 'news' && WIRES.test(it.source || '');
+    const sec8k = it.kind === 'filing' && it.form === '8-K' && env.SEC_USER_AGENT;
+    if (!wire && !sec8k) continue;
+    n++;
+    try { const b = wire ? await pageText(it.url) : await secExhibit(env, it.url); if (b && b.length > 200) { it.body = b.slice(0, 12000); it.full = true; } } catch (e) {}
+  }
+}
 
 async function aiBatch(env, batch, t, name) {
   const list = batch.map((it, i) => `${i + 1}. ${text(it)}`).join('\n');
@@ -69,15 +110,26 @@ async function finbert(env, batch) {
 // Mutates news items in place: sets tone, impact, type, about, src.
 export async function labelAll(env, items, t, name, { maxAiBatches = 6 } = {}) {
   const news = items.filter((x) => x.kind === 'news');
-  if (!news.length) return { ai: 0, finbert: 0, words: 0, cached: 0 };
   const cacheKey = 'lbl:' + t;
   const cache = (await env.PULSE.get(cacheKey, 'json')) || {};
   let changed = false;
   const stats = { ai: 0, finbert: 0, words: 0, cached: 0, you: 0 };
+  const names = [t, name, shortName(name)];
   const apply = (it, l) => {
     it.tone = l.tone; it.src = l.src; if (l.type) it.type = l.type; if (l.about === false) it.about = false;
+    if (l.ms !== undefined) it.mscore = l.ms; if (l.full) it.full = true;
     it.impact = l.imp ? impFromScore(l.imp) : impactOf(it.title, t, name);
   };
+  const remember = (it, l) => { cache[it.url] = { ...l, x: sampleText(it), ...(it.full ? { full: 1 } : {}) }; changed = true; };
+  await addFullText(env, news.filter((it) => !cache[it.url]).concat(items.filter((x) => x.kind === 'filing' && x.impact !== 'low' && !cache[x.url])));
+  // Our model scores every new item (cheap), so each story also gets a continuous score -100..100.
+  if (hasModel()) for (const it of items) if ((it.kind === 'news' || (it.kind === 'filing' && it.body)) && !cache[it.url]) { const r = scoreArticle(MODEL, it, names); it.mscore = r.score; it._m = r; }
+  for (const it of items) {
+    if (it.kind !== 'filing') continue;
+    const c = cache[it.url];
+    if (c) { it.tone = c.tone; it.src = c.src; it.mscore = c.ms; it.full = !!c.full; it.why = (it.why ? it.why + '. ' : '') + 'Press release read in full.'; continue; }
+    if (it._m && it.body) { it.tone = it._m.tone; it.src = 'model'; it.why = (it.why ? it.why + '. ' : '') + 'Press release read in full.'; remember(it, { tone: it._m.tone, src: 'model', ms: it._m.score }); }
+  }
   let need = [];
   for (const it of news) { const l = cache[it.url]; if (l) { apply(it, l); stats[l.src === 'you' ? 'you' : 'cached']++; } else need.push(it); }
 
@@ -95,7 +147,8 @@ export async function labelAll(env, items, t, name, { maxAiBatches = 6 } = {}) {
         batch.forEach((it, i) => {
           const o = arr.find((x) => Number(x?.i) === i + 1) || arr[i] || {};
           const l = { tone: TONES.includes(o.tone) ? o.tone : 'neutral', imp: Math.max(1, Math.min(5, Math.round(Number(o.importance) || 2))), type: TYPES.includes(o.type) ? o.type : 'other', about: o.about !== false, src: 'ai' };
-          apply(it, l); cache[it.url] = l; stats.ai++; changed = true;
+          if (it.mscore !== undefined) l.ms = it.mscore;
+          apply(it, l); remember(it, l); stats.ai++;
         });
         need = need.slice(8);
       } catch (e) {
@@ -113,19 +166,24 @@ export async function labelAll(env, items, t, name, { maxAiBatches = 6 } = {}) {
       for (let k = 0; k < need.length && k < 160; k += 16) {
         const batch = need.slice(k, k + 16);
         const res = await finbert(env, batch);
-        batch.forEach((it, i) => { const l = { tone: res[i]?.tone || 'neutral', src: 'finbert' }; apply(it, l); cache[it.url] = l; stats.finbert++; changed = true; it._done = 1; });
+        batch.forEach((it, i) => { const l = { tone: res[i]?.tone || 'neutral', src: 'finbert', ...(it.mscore !== undefined ? { ms: it.mscore } : {}) }; apply(it, l); remember(it, l); stats.finbert++; it._done = 1; });
       }
     } catch (e) {}
     need = need.filter((x) => !x._done);
     news.forEach((x) => delete x._done);
   }
 
-  // C. Word lists for the rest (not cached, so a better labeller can try again later)
-  for (const it of need) { const { tone } = toneOf(it.title, it.summary); apply(it, { tone, src: 'words' }); stats.words++; }
+  // C. Our own model (cached), else D. word lists (not cached, so a better labeller can try later)
+  stats.model = 0;
+  for (const it of need) {
+    if (it._m) { const l = { tone: it._m.tone, src: 'model', ms: it._m.score }; apply(it, l); remember(it, l); stats.model++; }
+    else { const { tone } = toneOf(it.title, it.summary); apply(it, { tone, src: 'words' }); stats.words++; }
+  }
+  for (const it of items) { delete it._m; delete it.body; }
 
   if (changed) {
     const keys = Object.keys(cache);
-    if (keys.length > 1500) keys.slice(0, keys.length - 1500).forEach((k) => delete cache[k]);
+    if (keys.length > 800) keys.slice(0, keys.length - 800).forEach((k) => delete cache[k]);
     await env.PULSE.put(cacheKey, JSON.stringify(cache));
   }
   return stats;

@@ -64,7 +64,17 @@ npx wrangler deploy
 
 1. **Cloudflare Workers AI** (an LLM, free daily allowance): reads headline + summary, returns tone, importance 1–5, type and whether it's really about the company. Capped by `AI_DAILY_CALLS` (8 headlines per call).
 2. **FinBERT** on Hugging Face, once the AI allowance is used up. Needs a free Hugging Face token saved as the secret `HF_TOKEN`.
-3. **Word lists**, if neither is available.
+3. **Our own model** (`model/train.py`): TF-IDF + logistic regression trained on Financial PhraseBank plus your labels, exported to `src/model.json` and run inside the Worker. It reads stories sentence by sentence, using full text for SEC press releases (8-K EX-99) and newswire releases, and gives every story a score from −100 to +100.
+4. **Word lists**, only until a model has been trained.
+
+### Retraining the model
+
+```powershell
+python model/train.py --data path\to\phrasebank.csv --labels stock-news-labels.json --use-ai
+node model/parity_test.mjs
+```
+
+Get `stock-news-labels.json` from the app (? → Download your labels) or `GET /api/export`. Your corrections become a real-headline test set; `--use-ai` adds AI-labelled headlines to training.
 
 Labels are cached per stock, so each headline is labelled once. Tap a story and mark Good / Neutral / Bad to correct it: your label sticks and is saved for training a custom model later.
 

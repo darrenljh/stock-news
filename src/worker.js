@@ -6,7 +6,7 @@
 
 import APP from './app.html';
 import { impactOf, dedupe, parseSubmissions, parseForm4, statusOf, filingRisk, attention, ageDays, sizeItem, toneIndex, IW, TV } from './lib.js';
-import { labelAll, correctLabel } from './labels.js';
+import { labelAll, correctLabel, modelInfo } from './labels.js';
 
 const FH = 'https://finnhub.io/api/v1';
 const DAYS = 7;
@@ -182,7 +182,7 @@ const setWatch = (env, w) => env.PULSE.put('watch', JSON.stringify(w));
 async function board(env) {
   const w = await getWatch(env);
   const rows = await Promise.all(w.map(async (t) => (await env.PULSE.get('t:' + t, 'json')) || { t, pending: true }));
-  return { watch: w, stocks: rows, now: Date.now() };
+  return { watch: w, stocks: rows, now: Date.now(), model: modelInfo() };
 }
 
 /* ---------------- HTTP ---------------- */
@@ -223,6 +223,15 @@ export default {
       if (rg && req.method === 'GET') {
         const days = [30, 90, 365].includes(Number(url.searchParams.get('days'))) ? Number(url.searchParams.get('days')) : 30;
         return json(await rangeView(env, cleanT(rg[1]), days, url.searchParams.get('fresh') === '1'));
+      }
+      if (p === '/api/export' && req.method === 'GET') {
+        // Labelled headlines for training the model: your corrections + AI labels.
+        const rows = [];
+        for (const t of await getWatch(env)) {
+          const c = (await env.PULSE.get('lbl:' + t, 'json')) || {};
+          for (const [u, l] of Object.entries(c)) if (l.x && ['you', 'ai', 'finbert', 'model'].includes(l.src)) rows.push({ t, url: u, x: l.x, tone: l.tone, src: l.src, imp: l.imp ?? null });
+        }
+        return new Response(JSON.stringify({ exported: new Date().toISOString(), rows }), { headers: { 'content-type': 'application/json', 'content-disposition': 'attachment; filename="stock-news-labels.json"' } });
       }
       if (p === '/api/feedback' && req.method === 'POST') {
         const b = await req.json().catch(() => ({}));
