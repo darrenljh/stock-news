@@ -9,11 +9,9 @@ globs = ["**/*.html"]
 fallthrough = true
 
 # Where your watchlist and stock analyses are stored.
-# Create it with:  npx wrangler kv namespace create PULSE
-# then paste the id it prints below.
+# No id needed: Wrangler 4.45+ creates this KV namespace automatically on first deploy.
 [[kv_namespaces]]
 binding = "PULSE"
-id = "PASTE_YOUR_KV_ID_HERE"
 
 # Refresh schedule: every 5 minutes, the stalest stocks are re-fetched.
 [triggers]

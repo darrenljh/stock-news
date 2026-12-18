@@ -25,28 +25,28 @@ It runs as one small Cloudflare Worker. The Worker serves the app, stores your b
 2. **Cloudflare account**: <https://dash.cloudflare.com/sign-up>
 3. **Node.js** on a computer: <https://nodejs.org>, the LTS version. You only need it to deploy, not to use the app.
 
-## Deploy (about 10 minutes)
+## Deploy from GitHub (no terminal, about 5 minutes)
 
-Unzip this folder, open a terminal inside it, and run these one at a time:
+1. Go to **dash.cloudflare.com**, then **Workers & Pages → Create → Import a repository**.
+2. Connect GitHub, pick **stock-news**, and click **Deploy**. Leave the default settings. The storage is created automatically.
+3. Open the new Worker, go to **Settings → Variables and Secrets**, and add three **Secrets**:
+   - `FINNHUB_KEY`: your free key from finnhub.io
+   - `SEC_USER_AGENT`: e.g. `StockNews yourname@email.com` (the SEC requires a contact email)
+   - `APP_PASSCODE`: any passcode
+4. Open the Worker's `*.workers.dev` address on your phone, enter the passcode, and add it to your home screen.
+
+Every push to `main` redeploys automatically.
+
+## Deploy from a terminal (alternative)
 
 ```bash
 npm install
-npx wrangler login                      # opens your browser to sign in to Cloudflare
-npx wrangler kv namespace create PULSE  # prints an id
-```
-
-Open `wrangler.toml` and replace `PASTE_YOUR_KV_ID_HERE` with that id. Then set your three secrets. Each command asks you to paste a value:
-
-```bash
-npx wrangler secret put FINNHUB_KEY      # your Finnhub key
-npx wrangler secret put SEC_USER_AGENT   # e.g.  StockNews yourname@email.com   (SEC requires a contact email)
-npx wrangler secret put APP_PASSCODE     # any passcode; the app asks for it once per device
+npx wrangler login
+npx wrangler secret put FINNHUB_KEY
+npx wrangler secret put SEC_USER_AGENT
+npx wrangler secret put APP_PASSCODE
 npx wrangler deploy
 ```
-
-`deploy` prints your app's address, like `https://stock-news.<your-name>.workers.dev`. Open it on your phone and enter your passcode.
-
-To get it on your home screen, open it in Safari, tap **Share**, then **Add to Home Screen**.
 
 ## Using it
 
