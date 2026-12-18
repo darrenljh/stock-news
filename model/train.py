@@ -24,7 +24,8 @@ import pandas as pd
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, classification_report, confusion_matrix, f1_score
-from sklearn.model_selection import GridSearchCV, StratifiedKFold, train_test_split
+from sklearn.base import clone
+from sklearn.model_selection import GridSearchCV, StratifiedKFold, cross_val_predict, train_test_split
 from sklearn.pipeline import Pipeline
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -147,10 +148,28 @@ def main():
     search.fit(X_tr, y_tr)
     print("\nBest CV macro-F1:", round(search.best_score_, 4), "params:", search.best_params_)
     best = search.best_estimator_
+    neg = list(best.classes_).index("negative")
 
-    metrics = {"phrasebank_test": report("PhraseBank held-out test", y_te, best.predict(X_te))}
+    # Negative-class decision offset: missing bad news is the costliest error, so shift the boundary
+    # toward "negative" by the amount that maximises CV macro-F1 (chosen on training folds only).
+    proba_cv = cross_val_predict(clone(best), X_tr, y_tr, cv=cv, method="predict_proba")
+    def predict_with(proba, off):
+        lp = np.log(proba + 1e-12)
+        lp[:, neg] += off
+        return best.classes_[lp.argmax(1)]
+    scores = []
+    for off in (0.0, 0.2, 0.4, 0.6, 0.8):
+        pr = predict_with(proba_cv, off)
+        rep = classification_report(y_tr, pr, labels=CLASSES, output_dict=True, zero_division=0)
+        scores.append((round(f1_score(y_tr, pr, average="macro"), 4), rep["negative"]["recall"], off))
+        print(f"  offset {off:.1f}: CV macro-F1 {scores[-1][0]:.4f}, negative recall {rep['negative']['recall']:.3f}")
+    offset = max(scores)[2]
+    print("Chosen negative offset:", offset)
+
+    metrics = {"phrasebank_test": report("PhraseBank held-out test", y_te, predict_with(best.predict_proba(X_te), offset))}
     if len(you):
-        metrics["your_corrections"] = report("Real Finnhub headlines you corrected", you["label"], best.predict(you["text"]))
+        metrics["your_corrections"] = report("Real Finnhub headlines you corrected", you["label"], predict_with(best.predict_proba(you["text"]), offset))
+    metrics["negative_offset"] = offset
 
     # Interpretability check: top features per class (tickers should NOT appear; __num__/_neg may).
     vec, clf = best.named_steps["tfidf"], best.named_steps["clf"]
@@ -170,7 +189,7 @@ def main():
         "vocab": {f: remap[j] for f, j in vec.vocabulary_.items() if j in remap},
         "idf": [round(float(vec.idf_[j]), 5) for j in keep],
         "coef": [[round(float(w), 5) for w in clf.coef_[k][keep]] for k in range(len(clf.classes_))],
-        "intercept": [round(float(b), 5) for b in clf.intercept_],
+        "intercept": [round(float(b) + (offset if k == neg else 0.0), 5) for k, b in enumerate(clf.intercept_)],
         "params": {k: (v if not isinstance(v, float) else round(v, 4)) for k, v in search.best_params_.items()},
         "metrics": metrics,
         "top_features": top,
@@ -183,6 +202,8 @@ def main():
     # Save a parity sample: JS must reproduce these probabilities.
     sample = list(X_te[:200])
     probs = best.predict_proba(sample)
+    probs[:, neg] *= np.exp(offset)
+    probs = probs / probs.sum(axis=1, keepdims=True)
     Path("model/parity_sample.json").write_text(json.dumps([
         {"text": t, "p": {c: round(float(probs[i][k]), 6) for k, c in enumerate(clf.classes_)}} for i, t in enumerate(sample)
     ]), encoding="utf-8")
