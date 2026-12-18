@@ -60,6 +60,18 @@ npx wrangler deploy
 - **Refresh** in a stock's view: re-fetches it now.
 - **Automatic refresh**: Cloudflare refreshes the stalest stock every 5 minutes. With 12 stocks, each one updates about once an hour. To go faster, raise `BATCH` in `wrangler.toml`; Cloudflare's paid Workers plan is recommended above 1.
 
+## Who labels each story
+
+1. **Cloudflare Workers AI** (an LLM, free daily allowance): reads headline + summary, returns tone, importance 1–5, type and whether it's really about the company. Capped by `AI_DAILY_CALLS` (8 headlines per call).
+2. **FinBERT** on Hugging Face, once the AI allowance is used up. Needs a free Hugging Face token saved as the secret `HF_TOKEN`.
+3. **Word lists**, if neither is available.
+
+Labels are cached per stock, so each headline is labelled once. Tap a story and mark Good / Neutral / Bad to correct it: your label sticks and is saved for training a custom model later.
+
+## Time ranges
+
+Each stock has 7D / 1M / 3M / 1Y. Longer ranges are built on demand from Finnhub's 1-year news history plus SEC filings, show a weekly (or 4-weekly) tone trend and the biggest stories, and are cached for 6 hours.
+
 ## How the score works
 
 Each item from the last 7 days gets a **tone** and a **size**.

@@ -113,6 +113,12 @@ footer{padding:14px max(16px,3vw) calc(36px + env(safe-area-inset-bottom));color
 .err{color:var(--bad);font-size:13px}
 .wb{min-height:44px;padding:0 16px;border:2px solid var(--line);background:transparent;font-weight:800}.wb.pr{background:#fff;color:#111}
 .foot{display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap;font-size:13px;color:var(--mut)}
+.rsw{display:flex;gap:2px;background:var(--line);border-bottom:2px solid var(--line)}
+.rsw button{flex:1;min-height:44px;border:0;background:var(--bg);font-weight:800;color:var(--mut);font-stretch:112%}
+.rsw button[aria-selected=true]{background:#fff;color:#111}
+.fb{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:10px;font-size:13px}
+.fb button{min-height:36px;padding:0 12px;border:2px solid var(--soft);background:transparent;font-weight:700;font-size:13px;color:var(--ink)}
+.fb button[aria-pressed=true]{border-color:#fff;background:#fff;color:#111}
 .banner{padding:12px max(16px,3vw);background:var(--soft);font-size:14px;border-top:2px solid var(--line)}.banner[hidden]{display:none}
 </style>
 </head>
@@ -143,8 +149,9 @@ footer{padding:14px max(16px,3vw) calc(36px + env(safe-area-inset-bottom));color
   <div class="hr watch"><i></i><p><b>Watch</b>: price moving against the news, a big story in the last 3 days, or earnings within 2 days.</p></div>
   <div class="hr strong"><i></i><p><b>Strong</b>: news is mostly positive (score +20 or higher).</p></div>
   <div class="hr stable"><i></i><p><b>Stable</b>: quiet, nothing notable.</p></div>
-  <p>The <b>score</b> (−100 to +100) adds up the week's items: big ones count 3×, medium 2×, minor 1×, and older ones count less. Insider buys count as good, sales as mildly bad.</p>
-  <p><b>Big</b> = the headline names the company and involves earnings, guidance, ratings, deals, lawsuits, regulators and similar.</p>
+  <p><b>Who labels each story:</b> an AI model on your Cloudflare server reads the headline and summary and judges tone, importance (1 to 5) and whether it's really about this company. When its free daily allowance runs out, FinBERT (a model trained on financial news) labels tone instead, and finance word lists are the last resort. Each story says which one labelled it. Tap a story and mark Good / Neutral / Bad to correct it; your label sticks.</p>
+  <p><b>Size:</b> Big = AI importance 4–5 (or for FinBERT and word lists: names the company plus earnings, guidance, deals, lawsuits and similar). Stories covered by 3+ outlets go up a size; listicles ("3 stocks to buy") and passing mentions go down.</p>
+  <p>The <b>score</b> (−100 to +100) is the size-weighted average tone; older stories count less (halving every 3 days on 7D, slower on longer ranges).</p>
   <button class="ic" id="hpx">Got it</button>
  </div>
 </div>
@@ -356,7 +363,7 @@ SMH|VanEck Semiconductor ETF|chips
 GLD|SPDR Gold Shares|gold`.split('\n').map(l=>{const[t,n,a]=l.split('|');return{t,n,a:a||''}});
 const norm=s=>String(s||'').toLowerCase().replace(/[^a-z0-9&.]/g,'');
 
-const S={watch:[],stocks:{},busy:{},open:null,tab:'items',f:null,loading:false};
+const S={watch:[],stocks:{},busy:{},open:null,tab:'items',f:null,loading:false,range:7,rng:{},rngBusy:{},rngErr:{}};
 let KEY='';try{KEY=localStorage.getItem('pulse.key')||''}catch(e){}
 
 /* ---------- server ---------- */
@@ -416,7 +423,7 @@ async function pick(t,n){t=String(t||'').toUpperCase().replace(/[^A-Z.\-]/g,'').
  delete S.busy[t];render()}
 
 /* ---------- stock view ---------- */
-function openT(t){S.open=t;S.tab='items';$('#ws').hidden=false;document.body.style.overflow='hidden';renderWS();$('#ws').scrollTop=0;$('#close').focus()}
+function openT(t){S.open=t;S.tab='items';S.range=7;$('#ws').hidden=false;document.body.style.overflow='hidden';renderWS();$('#ws').scrollTop=0;$('#close').focus()}
 function closeT(){S.open=null;$('#ws').hidden=true;document.body.style.overflow=''}
 function gauge(i){const cx=150,cy=150,r=118,ang=v=>Math.PI*(1-(clamp(v,-100,100)+100)/200),pt=(v,rr)=>[cx+rr*Math.cos(ang(v)),cy-rr*Math.sin(ang(v))];
  const arc=(a,b,col)=>{const[x1,y1]=pt(a,r),[x2,y2]=pt(b,r);return`<path d="M${x1} ${y1}A${r} ${r} 0 0 1 ${x2} ${y2}" stroke="${col}" stroke-width="18" fill="none"/>`};const[nx,ny]=pt(i,r-32);
@@ -426,11 +433,28 @@ function renderWS(){const t=S.open;if(!t)return;const s=stOf(t),status=s?.status
  if(!s){$('#wB').innerHTML=`<div class="wg"><div class="c"><p class="wait">${S.busy[t]?'Fetching news, filings and insider trades…':'Waiting for the first scan.'}</p><div class="shim"></div><div class="shim" style="width:70%"></div></div></div>`;return}
  const q=s.quote,price=q?.c?`$${q.c.toLocaleString(undefined,{maximumFractionDigits:2})} <span style="color:${q.dp>=0?'var(--ok)':'var(--bad)'}">${q.dp>=0?'+':''}${(q.dp||0).toFixed(2)}%</span>`:'';
  const tabs=[['items','This week'],['filings','Filings'],['insiders','Insiders'],['earnings','Earnings'],['sources','Sources']];
- $('#wB').innerHTML=`<div class="wg"><div class="c"><div class="gw">${gauge(s.index)}</div><p class="why">${esc(s.why)}</p>${price?`<p class="px">${price}</p>`:''}</div></div>
+ const rsw=`<div class="rsw" role="tablist" aria-label="Time range">${[[7,'7D'],[30,'1M'],[90,'3M'],[365,'1Y']].map(([d,l])=>`<button role="tab" data-range="${d}" aria-selected="${S.range===d}">${l}</button>`).join('')}</div>`;
+ if(S.range!==7){$('#wB').innerHTML=rsw+rangeV(t);return}
+ $('#wB').innerHTML=rsw+`<div class="wg"><div class="c"><div class="gw">${gauge(s.index)}</div><p class="why">${esc(s.why)}</p>${price?`<p class="px">${price}</p>`:''}${labV(s.labels)}</div></div>
  <div class="tabs" role="tablist">${tabs.map(([k,l])=>`<button role="tab" data-tab="${k}" aria-selected="${S.tab===k}">${l}</button>`).join('')}</div>
  <div class="wg">${({items:itemsV,filings:filV,insiders:insV,earnings:epsV,sources:srcV})[S.tab](s)}</div>
  <div class="wg"><div class="c foot"><span>Updated ${ago(s.updated)}${s.errors?.length?` · <span class="err">${esc(s.errors[0])}</span>`:''}</span><span style="display:flex;gap:8px"><button class="wb" data-refresh="${esc(t)}">${S.busy[t]?'Updating…':'Refresh'}</button><button class="wb" data-remove="${esc(t)}">Remove</button></span></div></div>`}
-const row=z=>`<details class="${TS[z.tone]||'stable'}"><summary><span><span class="kd">${KIND[z.kind]||'News'}</span>${esc(z.title)}<span class="src">${esc(z.source||'')}${z.also?.length?' + '+z.also.length+' more':''}</span></span><small>${z.impact==='high'?'Big':z.impact==='medium'?'Medium':'Minor'} · ${fdate(z.date)}</small></summary><div class="bd">${esc(z.why||'')} ${url(z.url)?lnk(z.url,'Open source'):''}${z.also?.length?`<br>Also covered by ${esc(z.also.join(', '))}.`:''}</div></details>`;
+const SRC={ai:'AI',finbert:'FinBERT',words:'Words',you:'You'};
+const TYPE={earnings:'Earnings',guidance:'Guidance',analyst:'Analyst',legal:'Legal',regulation:'Regulation',deal:'Deal',product:'Product',management:'Management',macro:'Macro',opinion:'Opinion'};
+const row=z=>`<details class="${TS[z.tone]||'stable'}"><summary><span><span class="kd">${KIND[z.kind]||'News'}</span>${z.type&&TYPE[z.type]?`<span class="kd">${TYPE[z.type]}</span>`:''}${esc(z.title)}<span class="src">${esc(z.source||'')}${z.also?.length?' + '+z.also.length+' more':''}${z.src?` · tone by ${SRC[z.src]||esc(z.src)}`:''}</span></span><small>${z.impact==='high'?'Big':z.impact==='medium'?'Medium':'Minor'} · ${fdate(z.date)}</small></summary><div class="bd">${esc(z.why||'')} ${url(z.url)?lnk(z.url,'Open source'):''}${z.also?.length?`<br>Also covered by ${esc(z.also.join(', '))}.`:''}${z.kind==='news'&&url(z.url)?`<div class="fb"><span>Tone right?</span>${['positive','neutral','negative'].map(o=>`<button data-fb="${o}" data-url="${esc(z.url)}" aria-pressed="${z.tone===o}">${o==='positive'?'Good':o==='negative'?'Bad':'Neutral'}</button>`).join('')}</div>`:''}</div></details>`;
+const labV=l=>{if(!l)return'';const p=[['new by AI',l.ai],['new by FinBERT',l.finbert],['by word lists',l.words],['already labelled',l.cached],['by you',l.you]].filter(x=>x[1]);return p.length?`<p class="px" style="font-size:12.5px">Stories labelled: ${p.map(x=>x[1]+' '+x[0]).join(' · ')}</p>`:''};
+function rangeV(t){const k=t+':'+S.range,r=S.rng[k],lab={30:'1 month',90:'3 months',365:'1 year'}[S.range];
+ if(!r){if(S.rngErr[k])return`<div class="wg"><div class="c"><p class="err">${esc(S.rngErr[k])}</p><button class="wb" data-range="${S.range}">Try again</button></div></div>`;return`<div class="wg"><div class="c"><p class="wait">Reading ${lab} of news and filings…</p><div class="shim"></div><div class="shim" style="width:70%"></div></div></div>`}
+ const b=r.buckets||[],W=360,H=120,bw=W/Math.max(1,b.length);
+ const bars=b.map((x,i)=>{if(x.idx==null)return`<rect x="${i*bw+1}" y="${H/2-1}" width="${bw-2}" height="2" fill="#3a3a42"/>`;const h=Math.max(2,Math.abs(x.idx)/100*(H/2-4));return`<rect x="${i*bw+1}" y="${x.idx>=0?H/2-h:H/2}" width="${bw-2}" height="${h}" fill="${x.idx>=0?'var(--ok)':'var(--bad)'}"><title>${esc(x.end)}: ${x.idx} (${x.n} items)</title></rect>`}).join('');
+ const c=r.counts||{};
+ return`<div class="wg"><div class="c c5"><div class="gw">${gauge(r.index)}</div><p class="why">Tone over ${lab}</p><p class="px">${r.total} items · ${c.positive||0} good · ${c.negative||0} bad · ${c.neutral||0} neutral</p>${labV(r.labels)}</div>
+ <div class="c c7"><h3>Tone by ${S.range===365?'4-week block':'week'}</h3><svg viewBox="0 0 ${W} ${H}" style="width:100%;display:block" role="img" aria-label="Tone trend"><line x1="0" y1="${H/2}" x2="${W}" y2="${H/2}" stroke="#fff" stroke-width="1"/>${bars}</svg><div class="foot" style="margin-top:6px"><span>${fdate(b[0]?.end)}</span><span>now</span></div></div></div>
+ <div class="wg"><div class="c"><h3>Biggest stories of the ${lab}</h3><div class="sl">${(r.top||[]).map(row).join('')||'<p class="wait">Nothing found.</p>'}</div></div></div>
+ <div class="wg"><div class="c foot"><span>Built ${ago(r.ts)} · cached for 6 hours${r.errors?.length?` · <span class="err">${esc(r.errors[0])}</span>`:''}</span><button class="wb" data-rangefresh="1">${S.rngBusy[k]?'Updating…':'Rebuild'}</button></div></div>`}
+async function loadRange(t,days,fresh){const k=t+':'+days;if(S.rngBusy[k])return;S.rngBusy[k]=1;delete S.rngErr[k];renderWS();
+ try{S.rng[k]=await api('/api/range/'+t+'?days='+days+(fresh?'&fresh=1':''))}catch(e){S.rngErr[k]=e.message}
+ delete S.rngBusy[k];if(S.open===t&&S.range===days)renderWS()}
 function itemsV(s){const it=s.items||[];return`<div class="c"><div class="sl">${it.map(row).join('')||'<p class="wait">Nothing found in the past week.</p>'}</div></div>`}
 function filV(s){const f=s.filings||[];return`<div class="c"><h3>SEC filings, last 30 days</h3>${f.map(x=>`<div class="ln"><span class="d">${fdate(x.date)} · ${esc(x.form)}</span>${lnk(x.url,x.title)}</div>`).join('')||'<p class="wait">No notable filings in the last 30 days.</p>'}</div>`}
 function insV(s){const f=(s.items||[]).filter(x=>x.kind==='insider');return`<div class="c"><h3>Open-market insider trades, last 7 days</h3>${f.length?`<div class="sl">${f.map(row).join('')}</div>`:'<p class="wait">No open-market insider buys or sales this week.</p>'}</div>`}
@@ -448,6 +472,9 @@ document.addEventListener('click',async e=>{const b=e.target.closest('button');i
  if(d.f){S.f=S.f===d.f?null:d.f;render();return}
  if(d.open){openT(d.open);return}
  if(d.tab){S.tab=d.tab;renderWS();return}
+ if(d.range){S.range=+d.range;renderWS();if(S.range!==7&&!S.rng[S.open+':'+S.range])loadRange(S.open,S.range);return}
+ if(d.rangefresh){loadRange(S.open,S.range,true);return}
+ if(d.fb){const t=S.open,u=d.url,tone=d.fb;try{const j=await api('/api/feedback',{method:'POST',body:JSON.stringify({t,url:u,tone})});if(j.stock)S.stocks[t]=j.stock;Object.keys(S.rng).forEach(k=>{if(k.startsWith(t+':'))delete S.rng[k]});toast('Saved. Your label is used from now on');render();renderWS()}catch(x){toast('Could not save: '+x.message)}return}
  if(d.refresh){const t=d.refresh;if(S.busy[t])return;S.busy[t]=1;renderWS();render();try{const j=await api('/api/refresh/'+t,{method:'POST'});S.stocks[t]=j.stock;if(j.note)toast(j.note)}catch(x){toast('Refresh failed: '+x.message)}delete S.busy[t];render();renderWS();return}
  if(d.remove){const t=d.remove;try{await api('/api/watch/'+t,{method:'DELETE'});S.watch=S.watch.filter(x=>x!==t);delete S.stocks[t];closeT();render();toast(t+' removed')}catch(x){toast('Could not remove: '+x.message)}}});
 $('#q').addEventListener('input',search);

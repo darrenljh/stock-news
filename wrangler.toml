@@ -9,20 +9,28 @@ globs = ["**/*.html"]
 fallthrough = true
 
 # Where your watchlist and stock analyses are stored.
-# No id needed: Wrangler 4.45+ creates this KV namespace automatically on first deploy.
+# Created automatically on the first deploy ("stock-news-pulse"); pinned here so redeploys keep your data.
 [[kv_namespaces]]
 binding = "PULSE"
+id = "cc20451ce56349048884f9b4bafb4489"
 
 # Refresh schedule: every 5 minutes, the stalest stocks are re-fetched.
 [triggers]
 crons = ["*/5 * * * *"]
 
+# Cloudflare Workers AI: labels headlines (tone, importance, type). Free daily allocation.
+[ai]
+binding = "AI"
+
 [vars]
 # How many stocks to refresh per scheduled run (1-5).
 # Keep 1 on Cloudflare's free plan; 3-5 on the paid Workers plan.
 BATCH = "1"
+# Max Workers AI calls per day (8 headlines each). When reached, FinBERT takes over.
+AI_DAILY_CALLS = "60"
 
 # Secrets (set these with `npx wrangler secret put NAME`, never in this file):
 #   FINNHUB_KEY      your free key from finnhub.io
 #   SEC_USER_AGENT   e.g. "StockNews your@email.com"  (the SEC requires a contact email)
 #   APP_PASSCODE     any passcode, so only you can use your board
+#   HF_TOKEN         (optional) a free Hugging Face token, for FinBERT once the daily AI allowance is used up

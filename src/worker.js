@@ -5,7 +5,8 @@
 // No AI is used anywhere.
 
 import APP from './app.html';
-import { toneOf, impactOf, dedupe, parseSubmissions, parseForm4, statusOf, filingRisk, attention, ageDays } from './lib.js';
+import { impactOf, dedupe, parseSubmissions, parseForm4, statusOf, filingRisk, attention, ageDays, sizeItem, toneIndex, IW, TV } from './lib.js';
+import { labelAll, correctLabel } from './labels.js';
 
 const FH = 'https://finnhub.io/api/v1';
 const DAYS = 7;
@@ -42,6 +43,22 @@ async function cikFor(env, t) {
   return cik;
 }
 
+/* ---------------- news ---------------- */
+function newsItems(news, t, name, now, max) {
+  const out = [];
+  for (const n of (Array.isArray(news) ? news : []).slice(0, max)) {
+    if (!n.headline || !/^https:\/\//.test(n.url || '')) continue;
+    const summary = String(n.summary || '').replace(/\s+/g, ' ').trim();
+    out.push({
+      kind: 'news', title: n.headline.slice(0, 160), source: n.source || 'News', url: n.url,
+      date: iso(new Date((n.datetime || now / 1000) * 1000)), tone: 'neutral', impact: impactOf(n.headline, t, name),
+      summary: summary.slice(0, 300), why: summary ? (summary.split(/(?<=[.!?])\s/)[0] || summary).slice(0, 200) : ''
+    });
+  }
+  return out;
+}
+const finish = (items, now, hl, n) => dedupe(items).map(sizeItem).map(({ summary, ...r }) => r).sort((a, b) => attention(b, now, hl) - attention(a, now, hl)).slice(0, n);
+
 /* ---------------- one stock ---------------- */
 async function refresh(env, t, nameHint) {
   const now = Date.now(), to = new Date(now), from = new Date(now - DAYS * 864e5);
@@ -54,16 +71,7 @@ async function refresh(env, t, nameHint) {
 
   try {
     const news = await fh(env, '/company-news', { symbol: t, from: iso(from), to: iso(to) });
-    for (const n of (Array.isArray(news) ? news : []).slice(0, 60)) {
-      if (!n.headline || !/^https:\/\//.test(n.url || '')) continue;
-      const { tone } = toneOf(n.headline, n.summary);
-      const summary = String(n.summary || '').replace(/\s+/g, ' ').trim();
-      items.push({
-        kind: 'news', title: n.headline.slice(0, 160), source: n.source || 'News', url: n.url,
-        date: iso(new Date((n.datetime || now / 1000) * 1000)), tone, impact: impactOf(n.headline, t, name),
-        why: summary ? (summary.split(/(?<=[.!?])\s/)[0] || summary).slice(0, 200) : ''
-      });
-    }
+    items.push(...newsItems(news, t, name, now, 60));
   } catch (e) { errors.push(e.message); }
 
   // Earnings: next date, a report in the last week (from the calendar), and the last 4 quarters vs estimates.
@@ -112,17 +120,59 @@ async function refresh(env, t, nameHint) {
     } catch (e) { errors.push('SEC: ' + e.message); }
   } else errors.push('SEC_USER_AGENT is not set, so filings are skipped');
 
-  const merged = dedupe(items).sort((a, b) => attention(b, now) - attention(a, now)).slice(0, 25);
+  let labelStats = null;
+  try { labelStats = await labelAll(env, items, t, name); } catch (e) { errors.push('Labelling: ' + e.message); }
+  const merged = finish(items, now, 3, 25);
   const st = statusOf({ items: merged, quote, nextEarnings: earnings.next?.date, filingRisk: filingRisk(merged, now) }, now);
   const top = merged[0];
   const data = {
     t, name, cik, quote, earnings, filings, items: merged, ...st,
     tag: top ? top.title.replace(/\s+/g, ' ').slice(0, 70) : '',
-    updated: now, errors: errors.slice(0, 5),
+    updated: now, errors: errors.slice(0, 5), labels: labelStats,
     hist: [...(prev.hist || []), { ts: now, i: st.index }].slice(-40)
   };
   await env.PULSE.put('t:' + t, JSON.stringify(data));
   return data;
+}
+
+/* ---------------- longer ranges (1M / 3M / 1Y), on demand, cached 6 hours ---------------- */
+async function rangeView(env, t, days, force) {
+  const key = 'rng:' + t + ':' + days, now = Date.now();
+  const hit = await env.PULSE.get(key, 'json');
+  if (hit && !force && now - hit.ts < 6 * 3600e3) return hit;
+  const cur = (await env.PULSE.get('t:' + t, 'json')) || {};
+  const name = cur.name || '';
+  const items = [], errors = [];
+  const step = days <= 31 ? days : 30;
+  for (let end = now, n = 0; end > now - days * 864e5 && items.length < 240 && n < 13; end -= step * 864e5, n++) {
+    const start = Math.max(now - days * 864e5, end - step * 864e5);
+    try { items.push(...newsItems(await fh(env, '/company-news', { symbol: t, from: iso(new Date(start)), to: iso(new Date(end)) }), t, name, now, 80)); }
+    catch (e) { errors.push(e.message); break; }
+  }
+  if (cur.cik && env.SEC_USER_AGENT) {
+    try {
+      const sub = await sec(env, `https://data.sec.gov/submissions/CIK${cur.cik}.json`);
+      items.push(...parseSubmissions(sub, cur.cik, iso(new Date(now - days * 864e5))).items);
+    } catch (e) { errors.push('SEC: ' + e.message); }
+  }
+  let labels = null;
+  try { labels = await labelAll(env, items, t, name, { maxAiBatches: 3 }); } catch (e) { errors.push('Labelling: ' + e.message); }
+  const hl = Math.max(7, days / 4);
+  const all = finish(items, now, hl, 400);
+  const index = toneIndex(all, now, hl);
+  // Trend: weekly buckets up to 3 months, 4-week buckets for a year
+  const bdays = days <= 90 ? 7 : 28, nb = Math.ceil(days / bdays), buckets = [];
+  for (let b = nb - 1; b >= 0; b--) {
+    const hi = now - b * bdays * 864e5, lo = hi - bdays * 864e5;
+    const inB = all.filter((x) => { const d = Date.parse(x.date); return d > lo - 864e5 && d <= hi; });
+    let s = 0, w = 0; inB.forEach((x) => { const wt = IW[x.impact] || 1; s += (TV[x.tone] || 0) * wt; w += wt; });
+    buckets.push({ end: iso(new Date(hi)), n: inB.length, idx: w ? Math.round((100 * s) / w) : null });
+  }
+  const counts = { positive: 0, negative: 0, neutral: 0, mixed: 0 };
+  all.forEach((x) => { counts[x.tone] = (counts[x.tone] || 0) + 1; });
+  const out = { t, days, ts: now, index, buckets, counts, total: all.length, top: all.slice(0, 20), labels, errors: errors.slice(0, 3) };
+  await env.PULSE.put(key, JSON.stringify(out), { expirationTtl: 6 * 3600 });
+  return out;
 }
 
 /* ---------------- watchlist ---------------- */
@@ -168,6 +218,26 @@ export default {
         await setWatch(env, (await getWatch(env)).filter((x) => x !== t));
         await env.PULSE.delete('t:' + t);
         return json({ ok: true });
+      }
+      const rg = p.match(/^\/api\/range\/([A-Za-z.\-]{1,8})$/);
+      if (rg && req.method === 'GET') {
+        const days = [30, 90, 365].includes(Number(url.searchParams.get('days'))) ? Number(url.searchParams.get('days')) : 30;
+        return json(await rangeView(env, cleanT(rg[1]), days, url.searchParams.get('fresh') === '1'));
+      }
+      if (p === '/api/feedback' && req.method === 'POST') {
+        const b = await req.json().catch(() => ({}));
+        const t = cleanT(b.t), tone = ['positive', 'negative', 'neutral'].includes(b.tone) ? b.tone : null;
+        if (!t || !tone || !/^https:\/\//.test(b.url || '')) return json({ error: 'Bad feedback' }, 400);
+        await correctLabel(env, t, b.url, tone);
+        const cur = await env.PULSE.get('t:' + t, 'json');
+        if (cur) {
+          const now = Date.now();
+          cur.items = (cur.items || []).map((x) => (x.url === b.url ? { ...x, tone, src: 'you' } : x));
+          Object.assign(cur, statusOf({ items: cur.items, quote: cur.quote, nextEarnings: cur.earnings?.next?.date, filingRisk: filingRisk(cur.items, now) }, now));
+          await env.PULSE.put('t:' + t, JSON.stringify(cur));
+        }
+        for (const d of [30, 90, 365]) await env.PULSE.delete('rng:' + t + ':' + d);
+        return json({ ok: true, stock: cur });
       }
       const rf = p.match(/^\/api\/refresh\/([A-Za-z.\-]{1,8})$/);
       if (rf && req.method === 'POST') {

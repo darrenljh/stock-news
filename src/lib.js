@@ -157,12 +157,12 @@ export function parseForm4(xml, url, date) {
 const pd = (s) => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s || ''); return m ? Date.UTC(+m[1], +m[2] - 1, +m[3]) : null; };
 export const ageDays = (iso, now = Date.now()) => { const d = pd(iso); if (d == null) return 3; const t = new Date(now); return Math.max(0, Math.round((Date.UTC(t.getUTCFullYear(), t.getUTCMonth(), t.getUTCDate()) - d) / 864e5)); };
 export const daysUntil = (iso, now = Date.now()) => { const d = pd(iso); if (d == null) return null; const t = new Date(now); return Math.round((d - Date.UTC(t.getUTCFullYear(), t.getUTCMonth(), t.getUTCDate())) / 864e5); };
-export const fresh = (it, now) => 0.5 ** (ageDays(it.date, now) / 3);
-export const attention = (it, now) => (IW[it.impact] || 1) * fresh(it, now) * (it.tone === 'negative' ? 1.5 : 1);
+export const fresh = (it, now, hl = 3) => 0.5 ** (ageDays(it.date, now) / hl);
+export const attention = (it, now, hl = 3) => (IW[it.impact] || 1) * fresh(it, now, hl) * (it.tone === 'negative' ? 1.5 : 1);
 
-export function toneIndex(items, now) {
+export function toneIndex(items, now, hl = 3) {
   let s = 0, w = 0;
-  for (const it of items) { const wt = (IW[it.impact] || 1) * fresh(it, now); s += (TV[it.tone] || 0) * wt; w += wt; }
+  for (const it of items) { const wt = (IW[it.impact] || 1) * fresh(it, now, hl); s += (TV[it.tone] || 0) * wt; w += wt; }
   return w ? Math.round((100 * s) / w) : 0;
 }
 
@@ -190,3 +190,20 @@ export function statusOf({ items, quote, nextEarnings, filingRisk }, now = Date.
 export function filingRisk(items, now) {
   return items.filter((x) => x.kind === 'filing' && x.impact === 'high' && x.tone === 'negative' && ageDays(x.date, now) <= 7).length * 3;
 }
+
+/* ---------------- sizing rules (applied after labelling, whatever labelled it) ---------------- */
+// Listicles and opinion pieces ("3 stocks to buy", "Is it too late to buy...?") rarely move a stock.
+export const LISTICLE = /\b(\d+\s+(top\s+)?(stocks?|reasons?|things|ways|etfs?)|stocks? to (buy|watch|own|sell)|should you (buy|sell)|is it (time|too late)|top \d+|better buy|millionaire|buy and hold|forever|dividend stocks?)\b/i;
+export const LEVEL = ['', 'low', 'medium', 'high'];
+export function sizeItem(it) {
+  if (it.kind !== 'news') return it;
+  let lvl = IW[it.impact] || 1;
+  if (it.type === 'opinion') lvl = Math.min(lvl, 2);
+  if (LISTICLE.test(it.title || '')) lvl = 1;
+  if (it.about === false) lvl = 1;
+  if ((it.also || []).length >= 2) lvl = Math.min(3, lvl + 1); // widely covered = matters more
+  it.impact = LEVEL[lvl];
+  return it;
+}
+// AI importance 1-5 -> size
+export const impFromScore = (n) => (n >= 4 ? 'high' : n === 3 ? 'medium' : 'low');
