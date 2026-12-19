@@ -12,7 +12,10 @@ import { scoreArticle } from './sentiment.js';
 const hasModel = () => !!(MODEL && MODEL.vocab && MODEL.coef);
 export const modelInfo = () => (hasModel() ? { metrics: MODEL.metrics, trained_on: MODEL.trained_on } : null);
 
-const AI_MODELS = ['@cf/meta/llama-3.1-8b-instruct-fast', '@cf/meta/llama-3.1-8b-instruct', '@cf/zai-org/glm-4.7-flash', '@cf/meta/llama-3.2-3b-instruct'];
+// Stronger free models first; the Llama models are the fallback.
+const AI_MODELS = ['@cf/google/gemma-4-26b-a4b-it', '@cf/zai-org/glm-4.7-flash', '@cf/meta/llama-3.1-8b-instruct-fast', '@cf/meta/llama-3.1-8b-instruct'];
+const LV = 2; // label version: AI labels from older prompts get re-done
+const FORMATS = ['news', 'analysis', 'opinion', 'roundup'];
 const HF_URL = 'https://router.huggingface.co/hf-inference/models/ProsusAI/finbert';
 const TYPES = ['earnings', 'guidance', 'analyst', 'legal', 'regulation', 'deal', 'product', 'management', 'macro', 'opinion', 'other'];
 const TONES = ['positive', 'negative', 'neutral', 'mixed'];
@@ -59,19 +62,34 @@ async function addFullText(env, items, budget = 4) {
 async function aiBatch(env, batch, t, name) {
   const list = batch.map((it, i) => `${i + 1}. ${text(it)}`).join('\n');
   const messages = [
-    { role: 'system', content: `You are a financial news analyst. You label news for its likely effect on the stock ${t} (${name || t}). Reply with ONLY a JSON array, no other text.` },
-    { role: 'user', content: `Label each item. Return [{"i":1,"tone":"positive|negative|neutral|mixed","importance":1-5,"type":"${TYPES.join('|')}","about":true|false}, ...] with one object per item.
-importance: 5 = could move ${t} several percent (earnings surprise, guidance change, major lawsuit or regulatory action, M&A, CEO exit); 4 = significant; 3 = notable; 2 = minor; 1 = trivial or only a passing mention.
-about = false if ${t} is only mentioned in passing or the piece is about the market or another company.
-tone is the likely effect on ${t}'s shareholders, not the general mood.
+    { role: 'system', content: `You are a strict financial news editor. You label news for its effect on the stock ${t} (${name || t}). Most stories are minor. Reply with ONLY a JSON array, no other text.` },
+    { role: 'user', content: `For each item return {"i":n,"subject":"main company or MARKET","format":"news|analysis|opinion|roundup","tone":"positive|negative|neutral|mixed","importance":1-5,"type":"${TYPES.join('|')}"}.
 
+subject: the ONE company the story is mainly about (ticker or name), or MARKET for market-wide stories.
+format: news = reports a NEW concrete event; analysis = explains or previews; opinion = commentary, "should you buy", "forget X", price calls; roundup = covers several stocks or "stocks that moved today".
+importance (be strict, most stories are 1-2):
+ 5 = new concrete event at ${t} itself that could move it several percent: its own results, its own guidance change, lawsuit or regulator action against it, M&A involving it, CEO change.
+ 4 = significant new event directly involving ${t} (major customer win or loss, export ban affecting it, big analyst rating change).
+ 3 = relevant analysis or a moderate event involving ${t}.
+ 2 = ${t} is one of several companies discussed, or general commentary.
+ 1 = ${t} only mentioned in passing, or the story is about another company or the market.
+Analysis is at most 3; opinion and roundups at most 2.
+type: "guidance" ONLY when the company itself changes its forecast; "earnings" ONLY for ${t}'s own results; otherwise analyst, opinion, macro and so on.
+tone: the likely effect on ${t}'s shareholders specifically (neutral if the story is not about ${t}).
+
+Examples for a stock ACME:
+"Forget ACME: Why Globex Has More Upside" -> {"subject":"Globex","format":"opinion","tone":"neutral","importance":1,"type":"opinion"}
+"ACME, Initech and More Stocks That Explain Today's Market" -> {"subject":"MARKET","format":"roundup","tone":"neutral","importance":1,"type":"macro"}
+"ACME cuts full-year revenue forecast, shares slide" -> {"subject":"ACME","format":"news","tone":"negative","importance":5,"type":"guidance"}
+
+Items:
 ${list}` }
   ];
   const models = goodModel ? [goodModel] : [env.AI_MODEL, ...AI_MODELS].filter(Boolean);
   let lastErr;
   for (const m of models) {
     try {
-      const r = await env.AI.run(m, { messages, max_tokens: 60 + batch.length * 45, temperature: 0 });
+      const r = await env.AI.run(m, { messages, max_tokens: 80 + batch.length * 70, temperature: 0 });
       const out = typeof r === 'string' ? r : r?.response ?? r?.result?.response ?? JSON.stringify(r);
       const raw = typeof out === 'string' ? out : JSON.stringify(out);
       const a = raw.indexOf('['), b = raw.lastIndexOf(']');
@@ -117,7 +135,7 @@ export async function labelAll(env, items, t, name, { maxAiBatches = 6 } = {}) {
   const names = [t, name, shortName(name)];
   const apply = (it, l) => {
     it.tone = l.tone; it.src = l.src; if (l.type) it.type = l.type; if (l.about === false) it.about = false;
-    if (l.ms !== undefined) it.mscore = l.ms; if (l.full) it.full = true;
+    if (l.ms !== undefined) it.mscore = l.ms; if (l.full) it.full = true; if (l.format) it.format = l.format; if (l.subj) it.subj = l.subj;
     it.impact = l.imp ? impFromScore(l.imp) : impactOf(it.title, t, name);
   };
   const remember = (it, l) => { cache[it.url] = { ...l, x: sampleText(it), ...(it.full ? { full: 1 } : {}) }; changed = true; };
@@ -131,7 +149,7 @@ export async function labelAll(env, items, t, name, { maxAiBatches = 6 } = {}) {
     if (it._m && it.body) { it.tone = it._m.tone; it.src = 'model'; it.why = (it.why ? it.why + '. ' : '') + 'Press release read in full.'; remember(it, { tone: it._m.tone, src: 'model', ms: it._m.score }); }
   }
   let need = [];
-  for (const it of news) { const l = cache[it.url]; if (l) { apply(it, l); stats[l.src === 'you' ? 'you' : 'cached']++; } else need.push(it); }
+  for (const it of news) { const l = cache[it.url]; if (l && !(l.src === 'ai' && l.v !== LV)) { apply(it, l); stats[l.src === 'you' ? 'you' : 'cached']++; } else need.push(it); }
 
   // A. Workers AI, within today's budget
   const dayKey = 'ai:' + today();
@@ -146,7 +164,17 @@ export async function labelAll(env, items, t, name, { maxAiBatches = 6 } = {}) {
         used++;
         batch.forEach((it, i) => {
           const o = arr.find((x) => Number(x?.i) === i + 1) || arr[i] || {};
-          const l = { tone: TONES.includes(o.tone) ? o.tone : 'neutral', imp: Math.max(1, Math.min(5, Math.round(Number(o.importance) || 2))), type: TYPES.includes(o.type) ? o.type : 'other', about: o.about !== false, src: 'ai' };
+          const subj = String(o.subject || '').toLowerCase().trim();
+          const sn = (shortName(name) || '').toLowerCase();
+          const about = !subj || subj === t.toLowerCase() || (sn.length > 2 && subj.includes(sn)) || (name && subj.includes(String(name).toLowerCase()));
+          const format = FORMATS.includes(o.format) ? o.format : 'news';
+          let imp = Math.max(1, Math.min(5, Math.round(Number(o.importance) || 2)));
+          if (!about) imp = 1; else if (format === 'opinion' || format === 'roundup') imp = Math.min(imp, 2); else if (format === 'analysis') imp = Math.min(imp, 3);
+          let type = TYPES.includes(o.type) ? o.type : 'other';
+          if (type === 'guidance' && format !== 'news') type = 'analyst';
+          if (format === 'opinion') type = 'opinion';
+          const tone = !about ? 'neutral' : TONES.includes(o.tone) ? o.tone : 'neutral';
+          const l = { tone, imp, type, about, format, subj: o.subject ? String(o.subject).slice(0, 40) : undefined, src: 'ai', v: LV };
           if (it.mscore !== undefined) l.ms = it.mscore;
           apply(it, l); remember(it, l); stats.ai++;
         });

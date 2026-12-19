@@ -193,15 +193,17 @@ export function filingRisk(items, now) {
 
 /* ---------------- sizing rules (applied after labelling, whatever labelled it) ---------------- */
 // Listicles and opinion pieces ("3 stocks to buy", "Is it too late to buy...?") rarely move a stock.
-export const LISTICLE = /\b(\d+\s+(top\s+)?(stocks?|reasons?|things|ways|etfs?)|stocks? to (buy|watch|own|sell)|should you (buy|sell)|is it (time|too late)|top \d+|better buy|millionaire|buy and hold|forever|dividend stocks?)\b/i;
+export const LISTICLE = /\b(\d+\s+(top\s+)?(stocks?|reasons?|things|ways|etfs?)|stocks? to (buy|watch|own|sell)|stocks? that (explain|moved|are moving)|and more stocks|should you (buy|sell)|is it (time|too late)|top \d+|better buy|millionaire|buy and hold|forever|dividend stocks?|no-brainer|smartest)\b|^forget\b/i;
+const QUESTION = /\?\s*$|^(is|are|should|can|will|could|what|why|how)\b/i;
 export const LEVEL = ['', 'low', 'medium', 'high'];
 export function sizeItem(it) {
   if (it.kind !== 'news') return it;
   let lvl = IW[it.impact] || 1;
-  if (it.type === 'opinion') lvl = Math.min(lvl, 2);
+  const soft = it.type === 'opinion' || it.format === 'opinion' || it.format === 'roundup';
+  if (soft || QUESTION.test(it.title || '')) lvl = Math.min(lvl, 2);
   if (LISTICLE.test(it.title || '')) lvl = 1;
   if (it.about === false) lvl = 1;
-  if ((it.also || []).length >= 2) lvl = Math.min(3, lvl + 1); // widely covered = matters more
+  if (!soft && it.about !== false && (it.also || []).length >= 2) lvl = Math.min(3, lvl + 1); // widely covered hard news matters more
   it.impact = LEVEL[lvl];
   return it;
 }
