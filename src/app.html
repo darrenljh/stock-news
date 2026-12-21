@@ -128,7 +128,7 @@ footer{padding:14px max(16px,3vw) calc(36px + env(safe-area-inset-bottom));color
  <div class="mk" id="mk"><i></i><span id="mkT"></span></div>
  <div class="ib">
   <button class="ic" id="help" aria-label="What the colours mean">?</button>
-  <button class="ic" id="sync" aria-label="Reload board"><svg id="syncI" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+  <button class="ic" id="sync" aria-label="Refresh all stocks"><svg id="syncI" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
   <button class="ic pr" id="addTop" aria-label="Add a stock"><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg></button>
  </div>
 </div>
@@ -487,7 +487,20 @@ $('#help').addEventListener('click',()=>{$('#hp').hidden=false;$('#hpx').focus()
 $('#exp').addEventListener('click',async e=>{e.preventDefault();try{const r=await fetch('/api/export',{headers:{'x-pulse-key':KEY}});const t=await r.text();await navigator.clipboard.writeText(t);toast('Labels copied to clipboard ('+JSON.parse(t).rows.length+' rows)')}catch(x){toast('Could not copy: '+x.message)}});$('#hpx').addEventListener('click',()=>$('#hp').hidden=true);
 $('#hp').addEventListener('click',e=>{if(e.target.id==='hp')$('#hp').hidden=true});
 $('#pwf').addEventListener('submit',e=>{e.preventDefault();KEY=$('#pwi').value;try{localStorage.setItem('pulse.key',KEY)}catch(x){}$('#pw').hidden=true;loadBoard()});
-$('#close').addEventListener('click',closeT);$('#sync').addEventListener('click',loadBoard);
+$('#close').addEventListener('click',closeT);$('#sync').addEventListener('click',refreshAll);
+// Refresh every stock: fetch fresh news, filings and prices on the server, two at a time
+// (stays well inside Finnhub's 60 calls a minute).
+let refreshing=false;
+async function refreshAll(){
+ if(refreshing||!S.watch.length){if(!S.watch.length)loadBoard();return}
+ refreshing=true;$('#sync').disabled=true;$('#syncI').classList.add('spin');
+ const list=[...S.watch];let done=0,fail=0,skipped=0;
+ const one=async t=>{S.busy[t]=1;render();if(S.open===t)renderWS();
+  try{const j=await api('/api/refresh/'+t,{method:'POST'});if(j.stock)S.stocks[t]=j.stock;if(j.note)skipped++}catch(e){fail++}
+  delete S.busy[t];done++;toast(`Refreshing ${done} of ${list.length}`);render();if(S.open===t)renderWS()};
+ const q=[...list];await Promise.all([0,1].map(async()=>{while(q.length)await one(q.shift())}));
+ refreshing=false;$('#sync').disabled=false;$('#syncI').classList.remove('spin');
+ toast(fail?`Refreshed ${done-fail} of ${list.length}; ${fail} failed (Finnhub limit?), try again in a minute`:skipped===list.length?'Everything was refreshed less than a minute ago':`All ${list.length} stocks refreshed`)}
 document.addEventListener('keydown',e=>{if(e.key!=='Escape')return;if(!$('#addO').hidden)closeAdd();else if(!$('#hp').hidden)$('#hp').hidden=true;else if(S.open)closeT()});
 let cols0=0;new ResizeObserver(()=>{const c=innerWidth>=1100?4:innerWidth>=700?3:2;if(c!==cols0){cols0=c;render()}}).observe(document.body);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)loadBoard()});
