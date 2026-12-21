@@ -2,11 +2,14 @@
 //  - serves the Stock News web app at /
 //  - keeps your watchlist and each stock's analysis in Workers KV
 //  - refreshes stocks on a schedule from Finnhub (news, quotes, earnings) and SEC EDGAR (filings, insider trades)
-// No AI is used anywhere.
+//  - grades each company's fundamentals (Stockworthy model) once a day and compares it with the news
+//  - builds an overnight brief of the US session at 6:45am Singapore time on weekdays
 
 import APP from './app.html';
 import { impactOf, dedupe, parseSubmissions, parseForm4, statusOf, filingRisk, attention, ageDays, sizeItem, toneIndex, IW, TV } from './lib.js';
-import { labelAll, correctLabel, modelInfo } from './labels.js';
+import { labelAll, correctLabel, modelInfo, aiText } from './labels.js';
+import { rawFromFinnhub, peerScore, grade, quadrant } from './fundamentals.js';
+import { buildBrief, factsFor } from './brief.js';
 
 const FH = 'https://finnhub.io/api/v1';
 const DAYS = 7;
@@ -50,7 +53,7 @@ function newsItems(news, t, name, now, max) {
     if (!n.headline || !/^https:\/\//.test(n.url || '')) continue;
     const summary = String(n.summary || '').replace(/\s+/g, ' ').trim();
     out.push({
-      kind: 'news', title: n.headline.slice(0, 160), source: n.source || 'News', url: n.url,
+      kind: 'news', title: n.headline.slice(0, 160), source: n.source || 'News', url: n.url, ts: n.datetime ? n.datetime * 1000 : undefined,
       date: iso(new Date((n.datetime || now / 1000) * 1000)), tone: 'neutral', impact: impactOf(n.headline, t, name),
       summary: summary.slice(0, 300), why: summary ? (summary.split(/(?<=[.!?])\s/)[0] || summary).slice(0, 200) : ''
     });
@@ -175,14 +178,96 @@ async function rangeView(env, t, days, force) {
   return out;
 }
 
+/* ---------------- fundamentals (Stockworthy grade), once a day per stock ---------------- */
+// Uses about 3 Finnhub calls, plus up to 9 more once a week for industry peers.
+// Kept out of refresh() so one request never gets near Cloudflare's 50-subrequest limit on the free plan.
+async function fundUpdate(env, t, force) {
+  const key = 'fund:' + t, now = Date.now();
+  const hit = await env.PULSE.get(key, 'json');
+  if (hit && !force && now - hit.ts < 20 * 3600e3) return hit;
+  const cur = (await env.PULSE.get('t:' + t, 'json')) || {};
+  let profile = {};
+  try { profile = (await fh(env, '/stock/profile2', { symbol: t })) || {}; } catch (e) {}
+  const met = await fh(env, '/stock/metric', { symbol: t, metric: 'all' });
+  const raw = rawFromFinnhub(met?.metric, cur.quote?.c ?? null);
+  const filled = Object.values(raw).filter((v) => v != null).length;
+  const base = { ts: now, t, industry: profile.finnhubIndustry || '', currency: profile.currency || '' };
+  if (!profile.finnhubIndustry && filled < 5) {
+    const out = { ...base, etf: true, note: 'Funds and ETFs have no company financials, so they are not graded.' };
+    await env.PULSE.put(key, JSON.stringify(out));
+    return out;
+  }
+  // Industry peers for relative valuation (Stockworthy v3), refreshed weekly.
+  let peerData = await env.PULSE.get('peers:' + t, 'json');
+  if (!peerData || now - peerData.ts > 7 * 864e5) {
+    peerData = { ts: now, list: [], pe: [], pb: [], peg: [] };
+    try {
+      const list = ((await fh(env, '/stock/peers', { symbol: t })) || []).filter((x) => x && x !== t && !/[.:]/.test(x)).slice(0, 8);
+      for (const p of list) {
+        await sleep(120);
+        try {
+          const m = (await fh(env, '/stock/metric', { symbol: p, metric: 'all' }))?.metric || {};
+          const r = rawFromFinnhub(m, null);
+          peerData.list.push(p); peerData.pe.push(r.pe); peerData.pb.push(r.pb); peerData.peg.push(r.peg);
+        } catch (e) { if (/rate limit/i.test(e.message)) break; }
+      }
+    } catch (e) {}
+    await env.PULSE.put('peers:' + t, JSON.stringify(peerData), { expirationTtl: 14 * 86400 });
+  }
+  const peers = {};
+  for (const k of ['pe', 'pb', 'peg']) { const ps = peerScore(raw[k], peerData[k]); if (ps) peers[k] = ps; }
+  const g = grade(raw, { peers });
+  const out = { ...base, raw, peers: peerData.list, ...g, hist: [...(hit?.hist || []), { ts: now, c: g.composite, g: g.grade }].slice(-60) };
+  await env.PULSE.put(key, JSON.stringify(out));
+  return out;
+}
+const newsCount = (s) => (s.items || []).filter((x) => x.kind === 'news' && x.about !== false).length;
+const withFund = (s, f) => (f ? { ...s, fund: f, quad: f.etf ? null : quadrant(f, s.index, newsCount(s)) } : s);
+
+/* ---------------- overnight brief ---------------- */
+const MARKET = ['SPY', 'QQQ', 'DIA'];
+async function makeBrief(env, now = Date.now()) {
+  const w = await getWatch(env);
+  const prev = await env.PULSE.get('brief:latest', 'json');
+  const market = [];
+  for (const m of MARKET) {
+    try { const q = await fh(env, '/quote', { symbol: m }); if (q?.c) market.push({ t: m, dp: q.dp, c: q.c, stale: q.t && now / 1000 - q.t > 30 * 3600 }); } catch (e) {}
+  }
+  const stocks = [], funds = {};
+  for (const [i, t] of w.entries()) {
+    const s = await env.PULSE.get('t:' + t, 'json');
+    if (!s) continue;
+    if (i < 25) { try { await sleep(80); const q = await fh(env, '/quote', { symbol: t }); if (q?.c) s.quote = { c: q.c, d: q.d, dp: q.dp, t: q.t }; } catch (e) {} }
+    stocks.push(s);
+    const f = await env.PULSE.get('fund:' + t, 'json');
+    if (f && !f.etf) funds[t] = f;
+  }
+  const b = buildBrief({ stocks, prev, market, now, funds });
+  if (!b.closed && b.lines.length) {
+    const ai = await aiText(env,
+      'You write a short morning brief for an investor in Singapore who slept through the US trading session. Use ONLY the facts given. 3 sentences, plain English, no bullet points, no advice, no predictions, no opinions about whether to buy or sell. Mention the biggest movers and any earnings or status changes.',
+      'Facts from the US session ' + b.session + ':\n' + factsFor(b));
+    if (ai) { b.summary = ai.text; b.by = ai.model; }
+  }
+  if (!b.summary) { b.summary = b.plain; b.by = 'rules'; }
+  await env.PULSE.put('brief:latest', JSON.stringify(b));
+  await env.PULSE.put('brief:' + b.session, JSON.stringify(b), { expirationTtl: 21 * 86400 });
+  const idx = ((await env.PULSE.get('briefs', 'json')) || []).filter((d) => d !== b.session);
+  await env.PULSE.put('briefs', JSON.stringify([b.session, ...idx].slice(0, 14)));
+  return b;
+}
+
 /* ---------------- watchlist ---------------- */
 const getWatch = async (env) => (await env.PULSE.get('watch', 'json')) || [];
 const setWatch = (env, w) => env.PULSE.put('watch', JSON.stringify(w));
 
 async function board(env) {
   const w = await getWatch(env);
-  const rows = await Promise.all(w.map(async (t) => (await env.PULSE.get('t:' + t, 'json')) || { t, pending: true }));
-  return { watch: w, stocks: rows, now: Date.now(), model: modelInfo() };
+  const rows = await Promise.all(w.map(async (t) => {
+    const s = await env.PULSE.get('t:' + t, 'json');
+    return s ? withFund(s, await env.PULSE.get('fund:' + t, 'json')) : { t, pending: true };
+  }));
+  return { watch: w, stocks: rows, now: Date.now(), model: modelInfo(), brief: await env.PULSE.get('brief:latest', 'json') };
 }
 
 /* ---------------- HTTP ---------------- */
@@ -210,13 +295,13 @@ export default {
         const w = await getWatch(env);
         if (!w.includes(t)) { if (w.length >= 40) return json({ error: 'Board is full (40 stocks)' }, 400); w.push(t); await setWatch(env, w); }
         const data = await refresh(env, t, String(body.n || '').slice(0, 80));
-        return json({ ok: true, stock: data });
+        return json({ ok: true, stock: withFund(data, await env.PULSE.get('fund:' + t, 'json')) });
       }
       const del = p.match(/^\/api\/watch\/([A-Za-z.\-]{1,8})$/);
       if (del && req.method === 'DELETE') {
         const t = cleanT(del[1]);
         await setWatch(env, (await getWatch(env)).filter((x) => x !== t));
-        await env.PULSE.delete('t:' + t);
+        await env.PULSE.delete('t:' + t); await env.PULSE.delete('fund:' + t);
         return json({ ok: true });
       }
       const rg = p.match(/^\/api\/range\/([A-Za-z.\-]{1,8})$/);
@@ -246,23 +331,49 @@ export default {
           await env.PULSE.put('t:' + t, JSON.stringify(cur));
         }
         for (const d of [30, 90, 365]) await env.PULSE.delete('rng:' + t + ':' + d);
-        return json({ ok: true, stock: cur });
+        return json({ ok: true, stock: cur ? withFund(cur, await env.PULSE.get('fund:' + t, 'json')) : cur });
       }
       const rf = p.match(/^\/api\/refresh\/([A-Za-z.\-]{1,8})$/);
       if (rf && req.method === 'POST') {
         const t = cleanT(rf[1]);
         const cur = await env.PULSE.get('t:' + t, 'json');
         if (cur && Date.now() - cur.updated < 60e3) return json({ ok: true, stock: cur, note: 'Updated less than a minute ago' });
-        return json({ ok: true, stock: await refresh(env, t) });
+        return json({ ok: true, stock: withFund(await refresh(env, t), await env.PULSE.get('fund:' + t, 'json')) });
+      }
+      const fd = p.match(/^\/api\/fund\/([A-Za-z.\-]{1,8})$/);
+      if (fd && req.method === 'POST') {
+        const t = cleanT(fd[1]);
+        const f = await fundUpdate(env, t, url.searchParams.get('fresh') === '1');
+        const cur = await env.PULSE.get('t:' + t, 'json');
+        return json({ ok: true, fund: f, stock: cur ? withFund(cur, f) : null });
+      }
+      if (p === '/api/brief' && req.method === 'GET') {
+        const d = url.searchParams.get('d');
+        const b = d && /^\d{4}-\d{2}-\d{2}$/.test(d) ? await env.PULSE.get('brief:' + d, 'json') : await env.PULSE.get('brief:latest', 'json');
+        return json({ brief: b, dates: (await env.PULSE.get('briefs', 'json')) || [] });
+      }
+      if (p === '/api/brief' && req.method === 'POST') {
+        const cur = await env.PULSE.get('brief:latest', 'json');
+        if (cur && Date.now() - cur.ts < 120e3) return json({ brief: cur, note: 'Built less than 2 minutes ago' });
+        return json({ brief: await makeBrief(env) });
       }
       return json({ error: 'Not found' }, 404);
     } catch (e) { return json({ error: e.message || 'Server error' }, 500); }
   },
 
-  // Cron: refresh the stalest few stocks each run, so the free plan's limits are never hit.
+  // Cron.
+  //  "45 22 * * 1-5" (6:45am SGT, Tue-Sat): build the overnight brief.
+  //  "*/5 * * * *": refresh the stalest few stocks; every third run instead updates one stock's fundamentals.
   async scheduled(event, env, ctx) {
     const w = await getWatch(env);
     if (!w.length || !env.FINNHUB_KEY) return;
+    if (event?.cron === '45 22 * * 1-5') { try { await makeBrief(env, event.scheduledTime || Date.now()); } catch (e) {} return; }
+    const slot = Math.floor((event?.scheduledTime || Date.now()) / 300e3);
+    if (slot % 3 === 0) {
+      const ages = await Promise.all(w.map(async (t) => [t, (await env.PULSE.get('fund:' + t, 'json'))?.ts || 0]));
+      ages.sort((a, b) => a[1] - b[1]);
+      if (Date.now() - ages[0][1] > 20 * 3600e3) { try { await fundUpdate(env, ages[0][0]); } catch (e) {} return; }
+    }
     const ages = await Promise.all(w.map(async (t) => [t, (await env.PULSE.get('t:' + t, 'json'))?.updated || 0]));
     ages.sort((a, b) => a[1] - b[1]);
     const n = Math.max(1, Math.min(5, Number(env.BATCH) || 1));

@@ -118,3 +118,31 @@ The status rules are in `statusOf()` in `src/lib.js`, so you can tune them.
 - **SEC fair-access rules:** the SEC allows up to 10 requests a second and requires the contact email you set. Stock News stays well under the limit.
 - **Your own data:** your board and the passcode live only in your Cloudflare account.
 - **If something fails:** the error shows at the bottom of that stock's view. A message like "Finnhub rate limit reached" clears within a minute.
+
+## Fundamentals grade (from Stockworthy)
+
+`src/fundamentals.js` ports the Stockworthy scoring model. 14 metrics from Finnhub's free basic financials (`/stock/metric`) are mapped to 0–100 by piecewise-linear bands, averaged into five categories (valuation, profitability, growth, financial health, dividend & momentum), and combined with weights that are renormalised over the categories that have data. Grades: A+ ≥90, A ≥82, B ≥73, C ≥63, D ≥52, F below. 60 or more is "Stockworthy".
+
+Stockworthy rules carried over:
+- Missing data is left out, not penalised.
+- Negative P/E, P/B, PEG or negative equity score a low fallback (12).
+- Non-payers get N/A for dividend metrics. Yields under 0.5% count as non-payers too.
+- Valuation is ranked against up to 8 industry peers (`/stock/peers`) when at least 5 have data. Otherwise it uses fixed bands.
+- The grade is never averaged with news tone. Instead it is compared with it in a 2×2: confirmed strength, confirmed weakness, bargain or warning, hype risk. That needs at least 5 news stories in the week.
+
+The P/E band is the one documented in Stockworthy. The other bands are starting values, so replace them with the ones in Stockworthy's `app/scoring/metrics.py` if they differ.
+
+Grades are updated once a day per stock: every third 5-minute cron run regrades the stalest stock. That is kept separate from the news refresh so no single run comes near the free plan's 50-subrequest limit. You can also tap "Grade now".
+
+## Overnight brief
+
+A second cron, `45 22 * * 1-5` (6:45am Singapore, Tuesday–Saturday), builds a summary of the US session you slept through. It includes:
+- SPY, QQQ and DIA moves
+- each stock's move
+- status and grade changes since the last brief
+- big stories, filings and insider trades
+- earnings reported, or due in the next session
+
+Workers AI writes a 3-sentence summary from those facts only. It uses one call from the same daily budget as labelling. If AI isn't available, a rule-based summary is used instead. The last 14 briefs are kept (`GET /api/brief?d=YYYY-MM-DD`).
+
+Since 6 Dec 2026 Nasdaq and NYSE Arca also trade overnight (9pm–4am New York, about 10am–5pm Singapore). The header clock shows that session as "Overnight".

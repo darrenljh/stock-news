@@ -119,6 +119,45 @@ footer{padding:14px max(16px,3vw) calc(36px + env(safe-area-inset-bottom));color
 .fb{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:10px;font-size:13px}
 .fb button{min-height:36px;padding:0 12px;border:2px solid var(--soft);background:transparent;font-weight:700;font-size:13px;color:var(--ink)}
 .fb button[aria-pressed=true]{border-color:#fff;background:#fff;color:#111}
+/* overnight brief */
+.brief{border-top:2px solid var(--line)}
+.brief>summary{list-style:none;cursor:pointer;display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px;padding:12px max(16px,3vw);min-height:52px}
+.brief>summary::-webkit-details-marker{display:none}
+.brief>summary .bh{font-size:18px}.brief>summary .bt{color:var(--mut);font-size:13px}
+.brief>summary .mkts{margin-left:auto;display:flex;gap:10px;font-size:13px;font-weight:700}
+.brief>summary::after{content:"+";font-weight:800;font-size:18px;margin-left:8px}.brief[open]>summary::after{content:"–"}
+.up{color:var(--ok)}.dn{color:var(--bad)}
+.bbody{padding:0 max(16px,3vw) 14px;display:grid;gap:12px}
+.bsum{margin:0;font-size:15.5px;line-height:1.5}
+.bby{color:var(--mut);font-size:12px}
+.things{margin:0;padding-left:20px;display:grid;gap:4px;font-size:14px}
+.bls{display:grid;gap:2px;background:var(--soft)}
+.bli{all:unset;box-sizing:border-box;cursor:pointer;background:var(--bg);border-left:5px solid var(--s);padding:10px 12px;display:grid;grid-template-columns:64px minmax(0,1fr) auto;gap:10px;align-items:center}
+.bli:focus-visible{outline:2px solid #fff;outline-offset:-2px}
+.bli b{font-stretch:125%;font-weight:800}.bli span{font-size:13.5px;line-height:1.3}.bli small{display:block;color:var(--mut);font-size:12px}
+.bli em{font-style:normal;font-weight:800;font-size:13px}
+.bempty{padding:12px max(16px,3vw);color:var(--mut);font-size:14px;border-top:2px solid var(--line);display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+/* fundamentals */
+.gd{display:inline-flex;align-items:center;justify-content:center;min-width:26px;height:22px;padding:0 4px;border:2px solid currentColor;font-size:12px;font-weight:800;font-stretch:112%;opacity:.9}
+.seal{display:grid;justify-items:center;gap:6px;text-align:center}
+.seal svg{width:170px;height:170px}
+.worthy{display:inline-block;padding:6px 12px;font-weight:800;font-size:14px}
+.worthy.y{background:var(--ok);color:#111}.worthy.n{background:var(--soft);color:var(--ink)}
+.cb{display:grid;gap:10px}
+.cbr{display:grid;grid-template-columns:minmax(0,1fr) 44px;gap:4px 10px;align-items:center;font-size:14px}
+.cbr small{display:block;color:var(--mut);font-size:12px}
+.cbr .t{grid-column:1/-1;height:10px;background:var(--soft)}.cbr .t span{display:block;height:100%}
+.cbr b{text-align:right}
+.quad{display:grid;grid-template-columns:auto 1fr 1fr;gap:2px;background:var(--soft);font-size:13px;margin-top:4px}
+.quad div{background:var(--bg);padding:10px;min-height:56px}
+.quad .h{color:var(--mut);font-weight:700;min-height:0;display:flex;align-items:center}
+.quad .on{background:#fff;color:#111;font-weight:800}
+.mt{width:100%;border-collapse:collapse;font-size:13.5px}
+.mt th{text-align:left;color:var(--mut);font-weight:700;padding:14px 0 6px;font-size:12px}
+.mt td{padding:8px 0;border-top:1px solid var(--soft);vertical-align:top}
+.mt td:nth-child(2),.mt td:nth-child(3){text-align:right;white-space:nowrap;padding-left:10px}
+.mt small{display:block;color:var(--mut);font-size:12px}
+.qd{all:unset;cursor:pointer;display:block;margin:8px auto 0;text-align:center;font-size:14px;color:var(--mut)}.qd b{color:var(--ink)}
 .banner{padding:12px max(16px,3vw);background:var(--soft);font-size:14px;border-top:2px solid var(--line)}.banner[hidden]{display:none}
 </style>
 </head>
@@ -137,9 +176,10 @@ footer{padding:14px max(16px,3vw) calc(36px + env(safe-area-inset-bottom));color
  <div id="res"></div>
 </div>
 <div class="banner" id="banner" role="status" hidden></div>
+<div id="brief"></div>
 <div class="sum" id="sum"></div>
 <div class="grid" id="grid"></div>
-<footer>News and prices from Finnhub; filings and insider trades from SEC EDGAR. Tone is scored by finance word lists, not AI, so it's approximate. Not investment advice.</footer>
+<footer>News, prices and company financials from Finnhub; filings and insider trades from SEC EDGAR. Tone is labelled by AI and models, so it's approximate. Grades score numbers only, not moat or management. Not investment advice.</footer>
 <div class="toast" id="toast" role="status" hidden></div>
 
 <div class="ov" id="hp" hidden>
@@ -153,6 +193,9 @@ footer{padding:14px max(16px,3vw) calc(36px + env(safe-area-inset-bottom));color
   <p><b>Size:</b> Big = AI importance 4–5 (or for FinBERT and word lists: names the company plus earnings, guidance, deals, lawsuits and similar). Stories covered by 3+ outlets go up a size; listicles ("3 stocks to buy") and passing mentions go down.</p>
   <p>The <b>score</b> (−100 to +100) is the size-weighted average tone; older stories count less (halving every 3 days on 7D, slower on longer ranges).</p>
   <p><b>Our model</b> reads every story sentence by sentence (full text for SEC press releases and newswire releases) and gives a score from −100 to +100. <span id="minfo"></span></p>
+  <p><b>Fundamentals grade</b> (from Stockworthy): 14 numbers in 5 groups (valuation, profitability, growth, financial health, dividend &amp; momentum) are each scored 0–100, averaged per group, then into one score. A+ is 90+, A 82+, B 73+, C 63+, D 52+, F below. 60 or more is <b>Stockworthy</b>. Valuation is compared with industry peers when 5+ have data. Missing numbers are left out, not counted against the stock. Updated once a day; ETFs aren't graded.</p>
+  <p><b>Grade vs news</b>: the grade and the news are kept separate, never averaged, then compared. Good numbers + good news = Confirmed strength. Bad + bad = Confirmed weakness. Good numbers + bad news = Bargain or warning (read the headlines). Weak numbers + good news = Hype risk.</p>
+  <p><b>Overnight brief</b>: built at 6:45am Singapore time on weekdays, after the US close. It covers price moves, status changes, big stories, filings and earnings since the last brief. Nasdaq and NYSE Arca now also trade overnight (9pm–4am New York, about 10am–5pm Singapore), so prices can move during your day too.</p>
   <p><a href="#" id="exp" style="color:var(--ink);font-weight:700">Download your labels</a> (training data for the model).</p>
   <button class="ic" id="hpx">Got it</button>
  </div>
@@ -365,7 +408,7 @@ SMH|VanEck Semiconductor ETF|chips
 GLD|SPDR Gold Shares|gold`.split('\n').map(l=>{const[t,n,a]=l.split('|');return{t,n,a:a||''}});
 const norm=s=>String(s||'').toLowerCase().replace(/[^a-z0-9&.]/g,'');
 
-const S={watch:[],stocks:{},busy:{},open:null,tab:'items',f:null,loading:false,range:7,rng:{},rngBusy:{},rngErr:{}};
+const S={watch:[],stocks:{},busy:{},open:null,tab:'items',f:null,loading:false,range:7,rng:{},rngBusy:{},rngErr:{},brief:null,briefOpen:null,briefBusy:false,fbusy:{}};
 let KEY='';try{KEY=localStorage.getItem('pulse.key')||''}catch(e){}
 
 /* ---------- server ---------- */
@@ -374,7 +417,7 @@ async function api(path,opt={}){
  if(r.status===401){$('#pw').hidden=false;$('#pwi').focus();throw new Error('Passcode needed')}
  const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||('Server error '+r.status));return j}
 async function loadBoard(){if(S.loading)return;S.loading=true;$('#syncI').classList.add('spin');
- try{const b=await api('/api/board');S.model=b.model;S.watch=b.watch;S.stocks={};b.stocks.forEach(s=>S.stocks[s.t]=s);banner('');render();if(S.open)renderWS()}
+ try{const b=await api('/api/board');S.model=b.model;S.watch=b.watch;S.brief=b.brief||null;S.stocks={};b.stocks.forEach(s=>S.stocks[s.t]=s);banner('');render();if(S.open)renderWS()}
  catch(e){if(e.message!=='Passcode needed')banner('Could not reach your Stock News server: '+e.message)}
  finally{S.loading=false;$('#syncI').classList.remove('spin')}}
 function banner(m){const b=$('#banner');b.textContent=m;b.hidden=!m}
@@ -384,6 +427,8 @@ let tt;function toast(m){const el=$('#toast');el.textContent=m;el.hidden=false;c
 function clock(){const p=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',weekday:'short',hour:'numeric',minute:'numeric',hourCycle:'h23'}).formatToParts(new Date()).map(x=>[x.type,x.value]));
  const wd=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].indexOf(p.weekday),m=(+p.hour)*60+(+p.minute),wk=wd>=1&&wd<=5;
  let st='US closed',c='';if(wk&&m>=570&&m<960){st='US open';c='open'}else if(wk&&m>=240&&m<570){st='Pre-market';c='ext'}else if(wk&&m>=960&&m<1200){st='After hours';c='ext'}
+ // Overnight session (Nasdaq, NYSE Arca) since 6 Dec 2026: 9pm-4am New York, Sunday night to Friday morning
+ else if((wd>=0&&wd<=4&&m>=1260)||(wk&&m<240)){st='Overnight';c='ext'}
  $('#mk').className='mk '+c;$('#mkT').textContent=st}
 
 /* ---------- board ---------- */
@@ -396,10 +441,10 @@ function render(){
  let h=R.map(({t,s,status})=>{const busy=S.busy[t];
   if(!s)return`<button class="box none${busy?' busy':''}" data-open="${esc(t)}"><div class="st"><i></i>${busy?'Scanning…':'Waiting for first scan'}</div><div class="tk x">${esc(t)}</div><div class="ft"><div class="tag"></div></div></button>`;
   const dp=typeof s.quote?.dp==='number'?s.quote.dp:null;
-  return`<button class="box ${status}${busy?' busy':''}" data-open="${esc(t)}" aria-label="${esc(t)}: ${LBL[status]}, score ${s.index}"><div class="st"><i></i>${LBL[status]}${dp!=null?`<span class="chg">${dp>=0?'+':''}${dp.toFixed(1)}%</span>`:''}</div><div class="tk x">${esc(t)}</div><div class="ft"><div class="tag">${esc(s.tag||s.why||'')}</div><div class="sc x">${sgn(s.index)}</div></div></button>`}).join('');
+  return`<button class="box ${status}${busy?' busy':''}" data-open="${esc(t)}" aria-label="${esc(t)}: ${LBL[status]}, score ${s.index}"><div class="st"><i></i>${LBL[status]}${dp!=null?`<span class="chg">${dp>=0?'+':''}${dp.toFixed(1)}%</span>`:''}</div><div class="tk x">${esc(t)}</div><div class="ft"><div class="tag">${esc(s.tag||s.why||'')}</div>${s.fund?.grade?`<span class="gd" title="Fundamentals grade">${esc(s.fund.grade)}</span>`:''}<div class="sc x">${sgn(s.index)}</div></div></button>`}).join('');
  if(!S.f)h+=`<button class="add" data-addopen="1"><b>+</b>${S.watch.length?'Add stock':'Add your first stock'}</button>`;
  const cols=innerWidth>=1100?4:innerWidth>=700?3:2,n=R.length+(S.f?0:1);h+='<div class="blank"></div>'.repeat((cols-n%cols)%cols);
- $('#grid').innerHTML=h}
+ $('#grid').innerHTML=h;renderBrief()}
 
 /* ---------- add ---------- */
 let hi=0,last=[],remote={q:'',r:[]},qt;
@@ -434,12 +479,12 @@ function renderWS(){const t=S.open;if(!t)return;const s=stOf(t),status=s?.status
  $('#wT').textContent=t;$('#wN').textContent=s?.name||'';$('#wP').innerHTML=`<span class="pill ${status}">${LBL[status]}</span>`;
  if(!s){$('#wB').innerHTML=`<div class="wg"><div class="c"><p class="wait">${S.busy[t]?'Fetching news, filings and insider trades…':'Waiting for the first scan.'}</p><div class="shim"></div><div class="shim" style="width:70%"></div></div></div>`;return}
  const q=s.quote,price=q?.c?`$${q.c.toLocaleString(undefined,{maximumFractionDigits:2})} <span style="color:${q.dp>=0?'var(--ok)':'var(--bad)'}">${q.dp>=0?'+':''}${(q.dp||0).toFixed(2)}%</span>`:'';
- const tabs=[['items','This week'],['filings','Filings'],['insiders','Insiders'],['earnings','Earnings'],['sources','Sources']];
+ const tabs=[['items','This week'],['grade','Fundamentals'],['filings','Filings'],['insiders','Insiders'],['earnings','Earnings'],['sources','Sources']];
  const rsw=`<div class="rsw" role="tablist" aria-label="Time range">${[[7,'7D'],[30,'1M'],[90,'3M'],[365,'1Y']].map(([d,l])=>`<button role="tab" data-range="${d}" aria-selected="${S.range===d}">${l}</button>`).join('')}</div>`;
  if(S.range!==7){$('#wB').innerHTML=rsw+rangeV(t);return}
- $('#wB').innerHTML=rsw+`<div class="wg"><div class="c"><div class="gw">${gauge(s.index)}</div><p class="why">${esc(s.why)}</p>${price?`<p class="px">${price}</p>`:''}${labV(s.labels)}</div></div>
+ $('#wB').innerHTML=rsw+`<div class="wg"><div class="c"><div class="gw">${gauge(s.index)}</div><p class="why">${esc(s.why)}</p>${price?`<p class="px">${price}</p>`:''}${s.fund&&!s.fund.etf?`<button class="qd" data-tab="grade">Fundamentals <b>${esc(s.fund.grade)}</b> (${esc(s.fund.composite)})${s.quad?' · <b>'+esc(s.quad.label)+'</b>':''}</button>`:''}${labV(s.labels)}</div></div>
  <div class="tabs" role="tablist">${tabs.map(([k,l])=>`<button role="tab" data-tab="${k}" aria-selected="${S.tab===k}">${l}</button>`).join('')}</div>
- <div class="wg">${({items:itemsV,filings:filV,insiders:insV,earnings:epsV,sources:srcV})[S.tab](s)}</div>
+ <div class="wg">${({items:itemsV,grade:gradeV,filings:filV,insiders:insV,earnings:epsV,sources:srcV})[S.tab](s)}</div>
  <div class="wg"><div class="c foot"><span>Updated ${ago(s.updated)}${s.errors?.length?` · <span class="err">${esc(s.errors[0])}</span>`:''}</span><span style="display:flex;gap:8px"><button class="wb" data-refresh="${esc(t)}">${S.busy[t]?'Updating…':'Refresh'}</button><button class="wb" data-remove="${esc(t)}">Remove</button></span></div></div>`}
 const SRC={ai:'AI',finbert:'FinBERT',words:'word lists',you:'you',model:'our model'};
 const TYPE={earnings:'Earnings',guidance:'Guidance',analyst:'Analyst',legal:'Legal',regulation:'Regulation',deal:'Deal',product:'Product',management:'Management',macro:'Macro',opinion:'Opinion'};
@@ -457,6 +502,48 @@ function rangeV(t){const k=t+':'+S.range,r=S.rng[k],lab={30:'1 month',90:'3 mont
 async function loadRange(t,days,fresh){const k=t+':'+days;if(S.rngBusy[k])return;S.rngBusy[k]=1;delete S.rngErr[k];renderWS();
  try{S.rng[k]=await api('/api/range/'+t+'?days='+days+(fresh?'&fresh=1':''))}catch(e){S.rngErr[k]=e.message}
  delete S.rngBusy[k];if(S.open===t&&S.range===days)renderWS()}
+/* ---------- overnight brief ---------- */
+const pc=n=>typeof n==='number'?`<span class="${n>=0?'up':'dn'}">${n>=0?'+':'−'}${Math.abs(n).toFixed(1)}%</span>`:'';
+function renderBrief(){const el=$('#brief'),b=S.brief;
+ if(!S.watch.length){el.innerHTML='';return}
+ if(!b){el.innerHTML=`<div class="bempty"><span>Your overnight brief appears here at 6:45am Singapore time on weekdays.</span><button class="wb" data-brief="1">${S.briefBusy?'Building…':'Build one now'}</button></div>`;return}
+ const fresh=Date.now()-b.ts<14*3600e3,open=S.briefOpen??fresh;
+ const sd=pd(b.session),day=sd?sd.toLocaleDateString(undefined,{weekday:'short',day:'numeric',month:'short'}):b.session;
+ const lines=(b.lines||[]).filter(l=>l.notable);
+ const li=l=>{const ch=l.statusChanged?`now ${LBL[l.statusChanged.to]} (was ${LBL[l.statusChanged.from]})`:LBL[l.status]||'';
+  const big=l.stories.find(x=>x.impact==='high'),hf=l.filings.find(x=>x.impact==='high');
+  const first=l.reported?l.reported.title:big?big.title:hf?hf.title:l.stories[0]?.title||l.filings[0]?.title||(l.upcoming?'Earnings due in the next US session':l.dp!=null?'No big news':'');
+  return`<button class="bli ${esc(l.status)}" data-open="${esc(l.t)}"><b>${esc(l.t)}</b><span>${esc(first)}<small>${esc(ch)}${l.gradeChanged?` · grade ${esc(l.gradeChanged.from)} → ${esc(l.gradeChanged.to)}`:''}${l.insiders?.length?' · insider trade':''}</small></span><em>${pc(l.dp)}</em></button>`};
+ el.innerHTML=`<details class="brief" ${open?'open':''}><summary><span class="bh x">Overnight</span><span class="bt">US session ${esc(day)} · ${ago(b.ts)}</span><span class="mkts">${(b.market||[]).map(m=>`<span>${esc(m.t)} ${pc(m.dp)}</span>`).join('')}</span></summary>
+ <div class="bbody"><p class="bsum">${esc(b.summary||b.plain)}</p>
+ ${lines.length?`<div class="bls">${lines.map(li).join('')}</div>`:''}
+ <div class="foot"><span>${b.quiet?.length?'Quiet: '+b.quiet.map(esc).join(', ')+' · ':''}Summary by ${b.by==='rules'?'rules':'AI ('+esc(b.by)+')'}</span><button class="wb" data-brief="1">${S.briefBusy?'Building…':'Rebuild'}</button></div></div></details>`;
+ el.querySelector('details').addEventListener('toggle',e=>{S.briefOpen=e.target.open})}
+async function rebuildBrief(){if(S.briefBusy)return;S.briefBusy=true;renderBrief();
+ try{const j=await api('/api/brief',{method:'POST'});S.brief=j.brief;S.briefOpen=true;if(j.note)toast(j.note)}catch(e){toast('Could not build the brief: '+e.message)}
+ S.briefBusy=false;renderBrief()}
+
+/* ---------- fundamentals (Stockworthy grade) ---------- */
+const gcol=v=>v==null?'var(--soft)':v>=73?'var(--ok)':v>=52?'var(--mid)':'var(--bad)';
+function seal(f){const r=70,C=2*Math.PI*r,v=clamp(f.composite,0,100);
+ return`<svg viewBox="0 0 170 170" role="img" aria-label="Grade ${esc(f.grade)}, ${esc(f.composite)} out of 100"><circle cx="85" cy="85" r="${r}" fill="none" stroke="var(--soft)" stroke-width="12"/><circle cx="85" cy="85" r="${r}" fill="none" stroke="${gcol(v)}" stroke-width="12" stroke-dasharray="${C*v/100} ${C}" transform="rotate(-90 85 85)"/><text x="85" y="96" text-anchor="middle" fill="#fff" font-size="54" font-weight="800" font-stretch="125%" font-family="Archivo,system-ui">${esc(f.grade)}</text><text x="85" y="122" text-anchor="middle" fill="var(--mut)" font-size="14" font-family="Archivo,system-ui">${esc(f.composite)} / 100</text></svg>`}
+function gradeV(s){const t=s.t,f=s.fund,busy=S.fbusy[t];
+ if(!f)return`<div class="c"><h3>Fundamentals grade</h3><p class="wait">Not graded yet. Grades are worked out once a day from the company's financials.</p><button class="wb pr" data-fund="${esc(t)}" style="margin-top:10px">${busy?'Grading…':'Grade now'}</button></div>`;
+ if(f.etf)return`<div class="c"><h3>Fundamentals grade</h3><p class="wait">${esc(f.note)}</p></div>`;
+ const q=s.quad,cell=(strong,pos)=>q&&q.strong===strong&&q.divergence!=null&&!['quietStrong','quietWeak'].includes(q.key)&&((pos&&s.index>=10)||(!pos&&s.index<=-10))?' on':'';
+ const groups=[['valuation','Valuation'],['profitability','Profitability'],['growth','Growth'],['health','Financial health'],['dividend','Dividend & momentum']];
+ return`<div class="c c5"><div class="seal">${seal(f)}<span class="worthy ${f.worthy?'y':'n'}">${f.worthy?'Stockworthy':'Not stockworthy'}</span><span class="wait">${esc(f.desc)}${f.incomplete?' · incomplete data':''}</span></div></div>
+ <div class="c c7"><h3>Why</h3><p style="margin:0 0 14px">${esc(f.verdict)}</p><div class="cb">${(f.cats||[]).map(c=>`<div class="cbr"><span>${esc(c.label)}<small>${esc(c.q)}</small></span><b>${c.score==null?'N/A':Math.round(c.score)}</b><div class="t"><span style="width:${c.score??0}%;background:${gcol(c.score)}"></span></div></div>`).join('')}</div></div>
+ <div class="c"><h3>Grade vs news</h3>${q?`<p style="margin:0 0 6px"><b>${esc(q.label)}.</b> ${esc(q.text)}</p><p class="wait" style="margin:0 0 8px">Fundamentals ${esc(f.composite)}/100 · news ${esc(q.sentiment)}/100 (7-day tone ${sgn(s.index)})${q.divergence!=null?` · gap ${q.divergence>0?'+':''}${esc(q.divergence)}`:''}</p>`:''}
+  <div class="quad" role="table" aria-label="Fundamentals against news"><div class="h"></div><div class="h">Bad news</div><div class="h">Good news</div>
+  <div class="h">Strong numbers</div><div class="${cell(true,false)}">Bargain or warning</div><div class="${cell(true,true)}">Confirmed strength</div>
+  <div class="h">Weak numbers</div><div class="${cell(false,false)}">Confirmed weakness</div><div class="${cell(false,true)}">Hype / momentum risk</div></div></div>
+ <div class="c"><h3>The numbers</h3><table class="mt">${groups.map(([k,l])=>`<tr><th colspan="3">${esc(l)}</th></tr>`+(f.metrics||[]).filter(m=>m.cat===k).map(m=>`<tr><td>${esc(m.label)}${m.note?`<small>${esc(m.note)}</small>`:''}</td><td>${esc(m.shown)}</td><td><b style="color:${gcol(m.score)}">${m.score==null?'–':m.score}</b></td></tr>`).join('')).join('')}</table>
+  <p class="wait" style="margin-top:12px">${f.valuationMode==='peers'?`Valuation compared with industry peers: ${(f.peers||[]).map(esc).join(', ')}.`:'Valuation scored on fixed bands (not enough peer data).'} ${f.industry?'Industry: '+esc(f.industry)+'. ':''}Financials from Finnhub. Scores numbers only: it can't see moat, management or competition. Not investment advice.</p></div>
+ <div class="c foot"><span>Graded ${ago(f.ts)}</span><button class="wb" data-fund="${esc(t)}" data-fresh="1">${busy?'Grading…':'Regrade'}</button></div>`}
+async function gradeNow(t,fresh){if(S.fbusy[t])return;S.fbusy[t]=1;renderWS();
+ try{const j=await api('/api/fund/'+t+(fresh?'?fresh=1':''),{method:'POST'});if(j.stock)S.stocks[t]=j.stock;else if(S.stocks[t])S.stocks[t].fund=j.fund}catch(e){toast('Could not grade '+t+': '+e.message)}
+ delete S.fbusy[t];render();renderWS()}
 function itemsV(s){const it=s.items||[];return`<div class="c"><div class="sl">${it.map(row).join('')||'<p class="wait">Nothing found in the past week.</p>'}</div></div>`}
 function filV(s){const f=s.filings||[];return`<div class="c"><h3>SEC filings, last 30 days</h3>${f.map(x=>`<div class="ln"><span class="d">${fdate(x.date)} · ${esc(x.form)}</span>${lnk(x.url,x.title)}</div>`).join('')||'<p class="wait">No notable filings in the last 30 days.</p>'}</div>`}
 function insV(s){const f=(s.items||[]).filter(x=>x.kind==='insider');return`<div class="c"><h3>Open-market insider trades, last 7 days</h3>${f.length?`<div class="sl">${f.map(row).join('')}</div>`:'<p class="wait">No open-market insider buys or sales this week.</p>'}</div>`}
@@ -473,9 +560,11 @@ document.addEventListener('click',async e=>{const b=e.target.closest('button');i
  if(d.pick!=null){pick(d.pick,d.name);return}
  if(d.f){S.f=S.f===d.f?null:d.f;render();return}
  if(d.open){openT(d.open);return}
- if(d.tab){S.tab=d.tab;renderWS();return}
+ if(d.tab){S.tab=d.tab;renderWS();const st=stOf(S.open);if(d.tab==='grade'&&st&&!st.fund)gradeNow(S.open);return}
  if(d.range){S.range=+d.range;renderWS();if(S.range!==7&&!S.rng[S.open+':'+S.range])loadRange(S.open,S.range);return}
  if(d.rangefresh){loadRange(S.open,S.range,true);return}
+ if(d.brief){rebuildBrief();return}
+ if(d.fund){gradeNow(d.fund,!!d.fresh);return}
  if(d.fb){const t=S.open,u=d.url,tone=d.fb;try{const j=await api('/api/feedback',{method:'POST',body:JSON.stringify({t,url:u,tone})});if(j.stock)S.stocks[t]=j.stock;Object.keys(S.rng).forEach(k=>{if(k.startsWith(t+':'))delete S.rng[k]});toast('Saved. Your label is used from now on');render();renderWS()}catch(x){toast('Could not save: '+x.message)}return}
  if(d.refresh){const t=d.refresh;if(S.busy[t])return;S.busy[t]=1;renderWS();render();try{const j=await api('/api/refresh/'+t,{method:'POST'});S.stocks[t]=j.stock;if(j.note)toast(j.note)}catch(x){toast('Refresh failed: '+x.message)}delete S.busy[t];render();renderWS();return}
  if(d.remove){const t=d.remove;try{await api('/api/watch/'+t,{method:'DELETE'});S.watch=S.watch.filter(x=>x!==t);delete S.stocks[t];closeT();render();toast(t+' removed')}catch(x){toast('Could not remove: '+x.message)}}});

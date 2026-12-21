@@ -16,7 +16,7 @@ id = "cc20451ce56349048884f9b4bafb4489"
 
 # Refresh schedule: every 5 minutes, the stalest stocks are re-fetched.
 [triggers]
-crons = ["*/5 * * * *"]
+crons = ["*/5 * * * *", "45 22 * * 1-5"]  # every 5 minutes; overnight brief at 6:45am SGT Tue-Sat
 
 # Cloudflare Workers AI: labels headlines (tone, importance, type). Free daily allocation.
 [ai]

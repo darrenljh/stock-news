@@ -227,3 +227,25 @@ export async function correctLabel(env, t, url, tone) {
   fb.push({ url, tone, at: Date.now() });
   await env.PULSE.put('fb:' + t, JSON.stringify(fb.slice(-500)));
 }
+
+// Short free-text AI writing (used by the overnight brief). Shares the same daily budget as labelling.
+// Returns { text, model } or null when AI is off, used up, or failing.
+export async function aiText(env, system, user, max_tokens = 220) {
+  if (!env.AI) return null;
+  const dayKey = 'ai:' + today();
+  const day = (await env.PULSE.get(dayKey, 'json')) || { calls: 0, off: false };
+  if (day.off || day.calls >= (Number(env.AI_DAILY_CALLS) || 60)) return null;
+  for (const m of [env.AI_MODEL, ...AI_MODELS].filter(Boolean)) {
+    try {
+      const r = await env.AI.run(m, { messages: [{ role: 'system', content: system }, { role: 'user', content: user }], max_tokens, temperature: 0.2 });
+      const text = String(typeof r === 'string' ? r : r?.response ?? r?.result?.response ?? '').trim();
+      if (!text) continue;
+      day.calls++; await env.PULSE.put(dayKey, JSON.stringify(day), { expirationTtl: 60 * 60 * 48 });
+      return { text: text.slice(0, 900), model: m.split('/').pop() };
+    } catch (e) {
+      const msg = String(e?.message || e);
+      if (/allocation|quota|neuron|limit|3036|429|exceeded/i.test(msg)) { day.off = true; await env.PULSE.put(dayKey, JSON.stringify(day), { expirationTtl: 60 * 60 * 48 }); return null; }
+    }
+  }
+  return null;
+}
